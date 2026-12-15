@@ -38,7 +38,7 @@ class MainActivity : AppCompatActivity() {
     private var statusMessage = "Inizializzazione motore..."
     private val bg = 0xff1e1e2e.toInt()
     private val panel = 0xff313244.toInt()
-    private val accent = 0xffcba6f7.toInt()
+    private val accent = 0xff89dceb.toInt()
     private val muted = 0xffa6adc8.toInt()
     private var ready = false
     private var busy = false
@@ -104,7 +104,7 @@ class MainActivity : AppCompatActivity() {
         }
     }
     private fun dp(n:Int)=(n*resources.displayMetrics.density).toInt()
-    private fun rounded(color:Int,r:Int=18)=GradientDrawable().apply{setColor(color);cornerRadius=dp(r).toFloat();if(color==panel)setStroke(dp(1),0xff45475a.toInt())}
+    private fun rounded(color:Int,r:Int=18)=GradientDrawable().apply{setColor(color);cornerRadius=dp(r).toFloat();if(color==panel)setStroke(dp(1),0xff35465c.toInt())}
     private fun textView(value:String,size:Float=16f,color:Int=0xffcdd6f4.toInt())=TextView(this).apply{text=value;textSize=size;setTextColor(color)}
     private fun column()=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL}
     private fun card(title:String,subtitle:String="",action:()->Unit):LinearLayout=column().apply{
