@@ -7,14 +7,15 @@ permissions:
   contents: read
 jobs:
   build:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
-      - uses: android-actions/setup-android@v3
+      - name: Verify preinstalled Android SDK
+        run: sdkmanager --version
       - name: Fetch upstream Android inference example
         run: git clone --depth 1 https://github.com/ggml-org/llama.cpp.git upstream
       - name: Build upstream baseline
