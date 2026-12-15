@@ -201,11 +201,10 @@ class MainActivity : AppCompatActivity() {
             val lore=card.optJSONObject("character_book")?.optJSONArray("entries")
             val relevant=mutableListOf<String>()
             if(lore!=null)for(i in 0 until lore.length()){val e=lore.optJSONObject(i)?:continue;val keys=e.optJSONArray("keys")?:JSONArray();if(e.optBoolean("enabled",true)&&(e.optBoolean("constant")||(0 until keys.length()).any{recent.contains(keys.optString(it),true)}))relevant.add(e.optString("content"))}
-            val prompt="Roleplay only as "+name+". Do not speak for other participants.\n"+card.optString("description").take(3500)+"\n"+card.optString("personality").take(1000)+"\n"+card.optString("scenario").take(1000)+"\n"+relevant.joinToString("\n").take(1200)+"\nMemory: "+(prefs.getString("memory","")?:"").take(800)+"\nMemory: "+(prefs.getString("memory","")?:"").take(800)+"\nConversation:\n"+recent+"\nRespond as "+name+"."
+            val prompt="Roleplay only as "+name+". Do not speak for other participants.\n"+card.optString("description").take(3500)+"\n"+card.optString("personality").take(1000)+"\n"+card.optString("scenario").take(1000)+"\n"+relevant.joinToString("\n").take(1200)+"\nMemory: "+(prefs.getString("memory","")?:"").take(800)+"\nConversation:\n"+recent+"\nRespond as "+name+"."
             val out=StringBuilder()
-            val file=model ?: error("No model loaded")
-            // Reset native chat context so another character cannot inherit previous hidden turns.
-            withContext(Dispatchers.IO){ engine.cleanUp(); engine.loadModel(file.absolutePath) }
+            check(model!=null){"No model loaded"}
+            engine.setSystemPrompt("You are a roleplay engine. Follow the selected character definition and respond only as that character.")
             engine.sendUserPrompt(prompt,maxTokens).collect{token->out.append(token);render(name+": "+out)}
             if(out.isBlank()) error("Model returned no tokens. Reload the model and try a shorter character definition.")
             if(out.isNotBlank()){history.put(JSONObject().put("name",name).put("text",out.toString()));persist()}
