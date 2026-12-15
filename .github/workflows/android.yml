@@ -27,13 +27,14 @@ jobs:
           app=upstream/examples/llama.android/app
           cp android/MainActivity.kt "$app/src/main/java/com/example/llama/MainActivity.kt"
           engine=upstream/examples/llama.android/lib/src/main/java/com/arm/aichat/internal/InferenceEngineImpl.kt
-          sed -i '/check(_readyForSystemPrompt) {/,+2d' "$engine"
+          sed -i '/check(_readyForSystemPrompt) {/d' "$engine"
           sed -i 's/com.example.llama.aichat/com.characterstudio.local/g; s/isMinifyEnabled = true/isMinifyEnabled = false/g; s/isShrinkResources = true/isShrinkResources = false/g' "$app/build.gradle.kts"
           sed -i 's/AI Chat basic sample/Character Studio/g' "$app/src/main/res/values/strings.xml"
           sed -i '/<application/i\    <uses-permission android:name="android.permission.INTERNET" />' "$app/src/main/AndroidManifest.xml"
       - name: Build Character Studio
         working-directory: upstream/examples/llama.android
         run: |
+          find . -name '*.gradle.kts' -type f -exec sed -i 's|mavenCentral()|maven { url = uri("https://maven-central.storage-download.googleapis.com/maven2") }\n        mavenCentral()|g' {} +
           for attempt in 1 2 3; do
             bash gradlew assembleDebug && exit 0
             sleep $((attempt * 30))
