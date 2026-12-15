@@ -122,10 +122,10 @@ class MainActivity : AppCompatActivity() {
     private fun resetPage(which:String,title:String,nav:Boolean=true):LinearLayout{
         screen=which;shell.removeAllViews()
         val header=LinearLayout(this).apply{gravity=Gravity.CENTER_VERTICAL}
-        if(which=="chat"||which=="characters"){button(header,"‹"){showHome()}}
+        if(which=="chat"||which=="characters"||which=="editor"){header.addView(textView("‹",32f,accent).apply{gravity=Gravity.CENTER;setOnClickListener{if(which=="editor")showCharacters()else showHome()}},LinearLayout.LayoutParams(dp(48),dp(48)))}
         header.addView(textView(title,22f).apply{setTypeface(null,1)},LinearLayout.LayoutParams(0,-2,3f))
         shell.addView(header)
-        status=textView(statusMessage,12f,muted).apply{setPadding(0,dp(5),0,dp(10))};shell.addView(status)
+        status=textView(statusMessage,12f,muted).apply{setPadding(0,dp(5),0,dp(10));visibility=if(which=="editor"||which=="characters")View.GONE else View.VISIBLE};shell.addView(status)
         page=column()
         if(which=="chat")shell.addView(page,LinearLayout.LayoutParams(-1,0,1f))
         else shell.addView(ScrollView(this).apply{addView(page)},LinearLayout.LayoutParams(-1,0,1f))
@@ -290,17 +290,73 @@ class MainActivity : AppCompatActivity() {
         }.show()
     }
     private fun editCard(index:Int){
-        val old=if(index<0)JSONObject() else cards.getJSONObject(index)
-        val box=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL}
-        val name=EditText(this).apply{hint="Name";setText(old.optString("name"))}
-        val desc=EditText(this).apply{hint="Personality and definition";setText(old.optString("description"));minLines=4}
-        val scenario=EditText(this).apply{hint="Scenario";setText(old.optString("scenario"))}
-        val first=EditText(this).apply{hint="Messaggio iniziale";setText(old.optString("first_mes"));minLines=2}
-        val examples=EditText(this).apply{hint="Esempi di dialogo";setText(old.optString("mes_example"));minLines=3}
-        box.addView(name);box.addView(desc);box.addView(scenario);box.addView(first);box.addView(examples)
-        androidx.appcompat.app.AlertDialog.Builder(this).setTitle("Personaggio").setView(ScrollView(this).apply{addView(box)}).setPositiveButton("Save"){_,_->
-            if(name.text.isNotBlank()){old.put("name",name.text.toString()).put("description",desc.text.toString()).put("scenario",scenario.text.toString()).put("first_mes",first.text.toString()).put("mes_example",examples.text.toString());if(index<0)cards.put(old)else cards.put(index,old);persist();showCharacters()}
-        }.setNegativeButton("Cancel",null).show()
+        val old=if(index<0)JSONObject() else JSONObject(cards.getJSONObject(index).toString())
+        val p=resetPage("editor",if(index<0)"Crea personaggio" else "Modifica personaggio",false)
+        val hero=column().apply{
+            background=GradientDrawable(GradientDrawable.Orientation.TL_BR,intArrayOf(0xff24435a.toInt(),0xff303950.toInt())).apply{cornerRadius=dp(24).toFloat()}
+            setPadding(dp(20),dp(20),dp(20),dp(20))
+            addView(textView("✦",32f,accent))
+            addView(textView("Dai vita al tuo personaggio",21f).apply{setTypeface(null,1)})
+            addView(textView("Identità, personalità e storia, in un unico posto.",14f,0xffd9d4e5.toInt()))
+        }
+        addCard(p,hero)
+        val tabs=LinearLayout(this)
+        addCard(p,tabs)
+        val sections=Array(3){column()}
+        sections.forEach{p.addView(it)}
+        val fields=linkedMapOf<String,EditText>()
+        fun field(parent:LinearLayout,key:String,label:String,hint:String,lines:Int=1){
+            val group=column().apply{background=rounded(panel);setPadding(dp(14),dp(12),dp(14),dp(14))}
+            group.addView(textView(label,15f,accent).apply{setTypeface(null,1);setPadding(0,0,0,dp(8))})
+            val e=EditText(this).apply{
+                this.hint=hint;setText(old.optString(key));setTextColor(0xffcdd6f4.toInt());setHintTextColor(muted)
+                textSize=16f;minLines=lines;maxLines=12;gravity=Gravity.TOP or Gravity.START
+                inputType=if(lines==1) android.text.InputType.TYPE_CLASS_TEXT else android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE
+                background=rounded(0xff242b3d.toInt(),12).apply{setStroke(dp(1),0xff52647b.toInt())}
+                setPadding(dp(12),dp(12),dp(12),dp(12))
+            }
+            group.addView(e,LinearLayout.LayoutParams(-1,-2));fields[key]=e
+            if(lines>1){
+                val macros=LinearLayout(this)
+                listOf("{{char}}","{{user}}").forEach{macro->button(macros,macro){val pos=e.selectionStart.coerceAtLeast(0);e.text.insert(pos,macro)}}
+                group.addView(macros)
+            }
+            addCard(parent,group)
+        }
+        heading(sections[0],"Informazioni di base")
+        field(sections[0],"name","Nome","Nome del personaggio")
+        field(sections[0],"creator","Autore","Nome dell’autore")
+        field(sections[0],"character_version","Versione","1.0")
+        field(sections[0],"description","Descrizione","Aspetto, storia e identità",5)
+        field(sections[0],"creator_notes","Note dell’autore","Note sul personaggio",3)
+        heading(sections[1],"Definizione e dialogo")
+        field(sections[1],"personality","Tratti / Personalità","Comportamento e modo di parlare",5)
+        field(sections[1],"scenario","Scenario","Ambientazione e situazione iniziale",4)
+        field(sections[1],"first_mes","Messaggio iniziale","Il primo messaggio del personaggio",4)
+        field(sections[1],"mes_example","Esempi di dialogo","Esempi di conversazione",5)
+        heading(sections[2],"Istruzioni avanzate")
+        field(sections[2],"system_prompt","Prompt principale","Istruzioni specifiche per il modello",4)
+        field(sections[2],"post_history_instructions","Istruzioni post-cronologia","Regole da applicare dopo la cronologia",4)
+        val tabButtons=mutableListOf<Button>()
+        fun selectTab(i:Int){
+            sections.forEachIndexed{j,v->v.visibility=if(i==j)View.VISIBLE else View.GONE}
+            tabButtons.forEachIndexed{j,v->v.backgroundTintList=ColorStateList.valueOf(if(i==j)accent else panel);v.setTextColor(if(i==j)bg else muted)}
+        }
+        listOf("Profilo","Dialogo","Avanzate").forEachIndexed{i,label->
+            val v=Button(this).apply{text=label;isAllCaps=false;setOnClickListener{selectTab(i)}}
+            tabButtons.add(v);tabs.addView(v,LinearLayout.LayoutParams(0,dp(52),1f))
+        }
+        selectTab(0)
+        val actions=LinearLayout(this);button(actions,"Annulla"){showCharacters()}
+        actions.addView(Button(this).apply{
+            text=if(index<0)"Crea" else "Salva";isAllCaps=false;setTextColor(bg);backgroundTintList=ColorStateList.valueOf(accent)
+            setOnClickListener{
+                if(fields["name"]!!.text.toString().isBlank()){selectTab(0);fields["name"]!!.error="Inserisci un nome";return@setOnClickListener}
+                fields.forEach{(key,value)->old.put(key,value.text.toString())}
+                if(index<0)cards.put(old)else cards.put(index,old)
+                persist();showCharacters();toast("Personaggio salvato")
+            }
+        },LinearLayout.LayoutParams(0,dp(54),1f));shell.addView(actions)
     }
     private fun chooseGroup(){
         if(busy)return
