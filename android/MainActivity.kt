@@ -103,6 +103,64 @@ class MainActivity : AppCompatActivity() {
             } catch(e:Throwable){initializing=false;showError(e)}
         }
     }
+    // Modal sheet with the same palette as the rest of Character Studio.
+    private inner class StudioSheet {
+        private var title=""
+        private var content:View?=null
+        private var labels:Array<out CharSequence>?=null
+        private var chosen=-1
+        private var checks:BooleanArray?=null
+        private var pick:((android.content.DialogInterface,Int)->Unit)?=null
+        private var multi:((android.content.DialogInterface,Int,Boolean)->Unit)?=null
+        private var positive:Pair<String,((android.content.DialogInterface,Int)->Unit)?>?=null
+        private var negative:Pair<String,((android.content.DialogInterface,Int)->Unit)?>?=null
+        fun setTitle(v:String)=apply{title=v}
+        fun setView(v:View)=apply{content=v}
+        fun setItems(v:Array<out CharSequence>,cb:(android.content.DialogInterface,Int)->Unit)=apply{labels=v;pick=cb}
+        fun setSingleChoiceItems(v:Array<out CharSequence>,i:Int,cb:(android.content.DialogInterface,Int)->Unit)=apply{labels=v;chosen=i;pick=cb}
+        fun setMultiChoiceItems(v:Array<out CharSequence>,c:BooleanArray,cb:(android.content.DialogInterface,Int,Boolean)->Unit)=apply{labels=v;checks=c;multi=cb}
+        fun setPositiveButton(v:String,cb:((android.content.DialogInterface,Int)->Unit)?)=apply{positive=v to cb}
+        fun setNegativeButton(v:String,cb:((android.content.DialogInterface,Int)->Unit)?)=apply{negative=v to cb}
+        fun show():android.app.Dialog{
+            val d=android.app.Dialog(this@MainActivity)
+            d.requestWindowFeature(android.view.Window.FEATURE_NO_TITLE)
+            val root=column().apply{
+                background=rounded(0xff273349.toInt(),28)
+                setPadding(dp(20),dp(10),dp(20),dp(20))
+            }
+            val handle=View(this@MainActivity).apply{background=rounded(0xff71839d.toInt(),3)}
+            root.addView(handle,LinearLayout.LayoutParams(dp(42),dp(4)).apply{gravity=Gravity.CENTER_HORIZONTAL;bottomMargin=dp(18)})
+            root.addView(textView(title,23f,accent).apply{setTypeface(null,1);setPadding(0,0,0,dp(16))})
+            val body=column()
+            fun polish(v:View){
+                when(v){
+                    is EditText->{v.setTextColor(0xffcdd6f4.toInt());v.setHintTextColor(muted);v.background=rounded(0xff1e2638.toInt(),14).apply{setStroke(dp(1),0xff52647b.toInt())};v.setPadding(dp(14),dp(12),dp(14),dp(12));v.minimumHeight=dp(52)}
+                    is TextView->v.setTextColor(0xffcdd6f4.toInt())
+                }
+                if(v is android.view.ViewGroup)for(i in 0 until v.childCount)polish(v.getChildAt(i))
+            }
+            content?.let{polish(it);body.addView(it,LinearLayout.LayoutParams(-1,-2))}
+            labels?.forEachIndexed{i,label->
+                if(checks!=null){
+                    val v=CheckBox(this@MainActivity).apply{text=label;setTextColor(0xffcdd6f4.toInt());buttonTintList=ColorStateList.valueOf(accent);isChecked=checks!![i];minHeight=dp(52);setPadding(dp(12),dp(6),dp(12),dp(6));background=rounded(panel,14);setOnCheckedChangeListener{_,checked->checks!![i]=checked;multi?.invoke(d,i,checked)}}
+                    addCard(body,v)
+                }else addCard(body,card((if(i==chosen)"✓  " else "")+label.toString()){d.dismiss();pick?.invoke(d,i)})
+            }
+            val sv=ScrollView(this@MainActivity).apply{isFillViewport=false;addView(body)}
+            root.addView(sv,LinearLayout.LayoutParams(-1,-2))
+            val bar=LinearLayout(this@MainActivity).apply{setPadding(0,dp(12),0,0)}
+            val cancel=negative
+            button(bar,cancel?.first?:"Chiudi"){d.dismiss();cancel?.second?.invoke(d,-2)}
+            positive?.let{action->bar.addView(Button(this@MainActivity).apply{text=action.first;isAllCaps=false;setTextColor(bg);backgroundTintList=ColorStateList.valueOf(accent);setOnClickListener{d.dismiss();action.second?.invoke(d,-1)}},LinearLayout.LayoutParams(0,dp(54),1f))}
+            root.addView(bar)
+            d.setContentView(root)
+            d.window?.apply{setBackgroundDrawableResource(android.R.color.transparent);setGravity(Gravity.BOTTOM);setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)}
+            d.show()
+            d.window?.setLayout(-1,-2)
+            sv.post{val limit=(resources.displayMetrics.heightPixels*0.55).toInt();if(sv.height>limit){sv.layoutParams=sv.layoutParams.apply{height=limit}}}
+            return d
+        }
+    }
     private fun dp(n:Int)=(n*resources.displayMetrics.density).toInt()
     private fun rounded(color:Int,r:Int=18)=GradientDrawable().apply{setColor(color);cornerRadius=dp(r).toFloat();if(color==panel)setStroke(dp(1),0xff35465c.toInt())}
     private fun textView(value:String,size:Float=16f,color:Int=0xffcdd6f4.toInt())=TextView(this).apply{text=value;textSize=size;setTextColor(color)}
@@ -152,7 +210,7 @@ class MainActivity : AppCompatActivity() {
     private fun newSession(group:Boolean){
         if(busy){toast("Operazione in corso");return}
         val names=Array(cards.length()){cards.getJSONObject(it).optString("name")}
-        val dialog=androidx.appcompat.app.AlertDialog.Builder(this).setTitle(if(group)"Scegli partecipanti" else "Scegli personaggio")
+        val dialog=StudioSheet().setTitle(if(group)"Scegli partecipanti" else "Scegli personaggio")
         if(group){val checked=BooleanArray(names.size);dialog.setMultiChoiceItems(names,checked){_,i,v->checked[i]=v}.setPositiveButton("Crea"){_,_->val indexes=checked.indices.filter{checked[it]}.take(10);if(indexes.size<2)toast("Seleziona almeno due personaggi")else startSession(indexes)}}else dialog.setItems(names){_,i->startSession(listOf(i))}
         dialog.setNegativeButton("Annulla",null).show()
     }
@@ -219,13 +277,13 @@ class MainActivity : AppCompatActivity() {
     }
     private fun profileDialog(){
         val box=column();val n=EditText(this).apply{hint="Nome";setText(prefs.getString("userName","You"))};val d=EditText(this).apply{hint="Descrizione utente";setText(prefs.getString("userDescription",""));minLines=3};box.addView(n);box.addView(d)
-        androidx.appcompat.app.AlertDialog.Builder(this).setTitle("Identità utente").setView(box).setPositiveButton("Salva"){_,_->prefs.edit().putString("userName",n.text.toString()).putString("userDescription",d.text.toString()).apply();showSettings()}.setNegativeButton("Annulla",null).show()
+        StudioSheet().setTitle("Identità utente").setView(box).setPositiveButton("Salva"){_,_->prefs.edit().putString("userName",n.text.toString()).putString("userDescription",d.text.toString()).apply();showSettings()}.setNegativeButton("Annulla",null).show()
     }
     private fun loreDialog(){
         val names=Array(cards.length()){cards.getJSONObject(it).optString("name")}
-        androidx.appcompat.app.AlertDialog.Builder(this).setTitle("Grimorio").setItems(names){_,i->
+        StudioSheet().setTitle("Grimorio").setItems(names){_,i->
             val c=cards.getJSONObject(i);val field=EditText(this).apply{minLines=6;setText((c.optJSONObject("character_book")?:JSONObject().put("entries",JSONArray())).toString(2))}
-            androidx.appcompat.app.AlertDialog.Builder(this).setTitle(names[i]+" · Lorebook JSON").setView(field).setPositiveButton("Salva"){_,_->try{c.put("character_book",JSONObject(field.text.toString()));persist();toast("Grimorio salvato")}catch(e:Exception){showError(e)}}.setNegativeButton("Annulla",null).show()
+            StudioSheet().setTitle(names[i]+" · Lorebook JSON").setView(field).setPositiveButton("Salva"){_,_->try{c.put("character_book",JSONObject(field.text.toString()));persist();toast("Grimorio salvato")}catch(e:Exception){showError(e)}}.setNegativeButton("Annulla",null).show()
         }.show()
     }
     private val exportBackup=registerForActivityResult(ActivityResultContracts.CreateDocument("application/json")){uri->
@@ -235,7 +293,7 @@ class MainActivity : AppCompatActivity() {
         if(uri!=null)try{val d=JSONObject(contentResolver.openInputStream(uri)!!.bufferedReader().use{it.readText()});val restored=d.getJSONArray("cards");require(restored.length()>0);cards=restored;sessions=d.optJSONArray("sessions")?:JSONArray();history=d.optJSONArray("history")?:JSONArray();val ids=d.optJSONArray("selected")?:JSONArray().put(0);selected=(0 until ids.length()).map{ids.getInt(it)}.filter{it in 0 until cards.length()}.toMutableList();if(selected.isEmpty())selected.add(0);activeSession=d.optInt("activeSession",-1);prefs.edit().putString("memory",d.optString("memory")).apply();persist();showHome();toast("Backup ripristinato")}catch(e:Exception){showError(e)}
     }
     private fun backupDialog(){
-        androidx.appcompat.app.AlertDialog.Builder(this).setTitle("Backup").setItems(arrayOf("Esporta backup JSON","Ripristina backup (sostituisce i dati)")){_,i->if(i==0)exportBackup.launch("CharacterStudio-backup.json")else importBackup.launch(arrayOf("*/*"))}.show()
+        StudioSheet().setTitle("Backup").setItems(arrayOf("Esporta backup JSON","Ripristina backup (sostituisce i dati)")){_,i->if(i==0)exportBackup.launch("CharacterStudio-backup.json")else importBackup.launch(arrayOf("*/*"))}.show()
     }
     private fun modelDir()=File(filesDir,"models").apply{mkdirs()}
     private fun showError(e:Throwable){setStatus("Errore: "+(e.message?:e.javaClass.simpleName));toast(statusMessage)}
@@ -259,13 +317,13 @@ class MainActivity : AppCompatActivity() {
         if(busy)return
         val files=modelDir().listFiles()?.filter{it.name.endsWith(".gguf",true)}?:emptyList()
         val labels=listOf("Import from phone","Download from Hugging Face URL")+files.map{it.name}
-        androidx.appcompat.app.AlertDialog.Builder(this).setTitle("Models").setItems(labels.toTypedArray()){_,i->
+        StudioSheet().setTitle("Modelli").setItems(labels.toTypedArray()){_,i->
             when(i){0->pickModel.launch(arrayOf("*/*"));1->downloadDialog();else->perform{activate(files[i-2])}}
         }.show()
     }
     private fun downloadDialog(initial:String=""){
         val field=EditText(this).apply{hint="https://huggingface.co/.../resolve/main/model.gguf";setSingleLine(false);setText(initial)}
-        androidx.appcompat.app.AlertDialog.Builder(this).setTitle("Hugging Face GGUF").setView(field).setPositiveButton("Download"){_,_->
+        StudioSheet().setTitle("Hugging Face GGUF").setView(field).setPositiveButton("Scarica"){_,_->
             val address=field.text.toString().trim()
             perform{
                 val url=URL(address);require(url.protocol=="https" && url.host=="huggingface.co" && url.path.contains("/resolve/") && url.path.endsWith(".gguf",true)){"Use a direct Hugging Face GGUF resolve URL"}
@@ -279,13 +337,13 @@ class MainActivity : AppCompatActivity() {
                     finally{conn.disconnect();tmp.delete()}
                 };activate(file)
             }
-        }.setNegativeButton("Cancel",null).show()
+        }.setNegativeButton("Annulla",null).show()
     }
     private fun characters(){
         if(busy)return
         val names=Array(cards.length()){cards.getJSONObject(it).optString("name")}
         val items=arrayOf("Create character","Import JSON")+names
-        androidx.appcompat.app.AlertDialog.Builder(this).setTitle("Characters").setItems(items){_,i->
+        StudioSheet().setTitle("Personaggi").setItems(items){_,i->
             when(i){0->editCard(-1);1->pickCard.launch(arrayOf("application/json","text/*","application/octet-stream"));else->editCard(i-2)}
         }.show()
     }
@@ -328,7 +386,7 @@ class MainActivity : AppCompatActivity() {
         field(sections[0],"creator","Autore","Nome dell’autore")
         field(sections[0],"character_version","Versione","1.0")
         field(sections[0],"description","Descrizione","Aspetto, storia e identità",5)
-        field(sections[0],"creator_notes","Note dell’autore","Note sul personaggio",3)
+        field(sections[0],"creator_notes","Definizione aggiuntiva","Altre informazioni sul personaggio",3)
         heading(sections[1],"Definizione e dialogo")
         field(sections[1],"personality","Tratti / Personalità","Comportamento e modo di parlare",5)
         field(sections[1],"scenario","Scenario","Ambientazione e situazione iniziale",4)
@@ -362,10 +420,10 @@ class MainActivity : AppCompatActivity() {
         if(busy)return
         val names=Array(cards.length()){cards.getJSONObject(it).optString("name")}
         val checked=BooleanArray(cards.length()){selected.contains(it)}
-        androidx.appcompat.app.AlertDialog.Builder(this).setTitle("Choose participants").setMultiChoiceItems(names,checked){_,i,v->checked[i]=v}.setPositiveButton("Next"){_,_->
+        StudioSheet().setTitle("Scegli partecipanti").setMultiChoiceItems(names,checked){_,i,v->checked[i]=v}.setPositiveButton("Avanti"){_,_->
             val next=checked.indices.filter{checked[it]}.take(10)
-            if(next.isNotEmpty()){selected=next.toMutableList();androidx.appcompat.app.AlertDialog.Builder(this).setTitle("Speaking order").setSingleChoiceItems(arrayOf("Automatic","Sequential","Random","Manual"),mode){d,i->mode=i;persist();d.dismiss()}.show();persist()}
-        }.setNegativeButton("Cancel",null).show()
+            if(next.isNotEmpty()){selected=next.toMutableList();StudioSheet().setTitle("Ordine dei turni").setSingleChoiceItems(arrayOf("Naturale","Sequenziale","Casuale","Manuale"),mode){d,i->mode=i;persist();d.dismiss()}.show();persist()}
+        }.setNegativeButton("Annulla",null).show()
     }
     private fun generate(user:String?){
         if(!ready||busy){toast("Carica un modello o attendi l’operazione in corso");return}
@@ -375,7 +433,7 @@ class MainActivity : AppCompatActivity() {
             2->selected.random()
             else->selected[cursor++ % selected.size]
         }
-        if(mode==3){androidx.appcompat.app.AlertDialog.Builder(this).setTitle("Who speaks?").setItems(selected.map{cards.getJSONObject(it).optString("name")}.toTypedArray()){_,i->reply(selected[i])}.show()}else reply(chosen)
+        if(mode==3){StudioSheet().setTitle("Chi parla?").setItems(selected.map{cards.getJSONObject(it).optString("name")}.toTypedArray()){_,i->reply(selected[i])}.show()}else reply(chosen)
     }
     private fun reply(index:Int){
         perform {
@@ -397,8 +455,8 @@ class MainActivity : AppCompatActivity() {
             val prompt="Roleplay only as "+name+". Do not speak for other participants.\n"+card.optString("description").take(3500)+"\n"+card.optString("personality").take(1000)+"\n"+card.optString("scenario").take(1000)+"\n"+relevant.joinToString("\n").take(1200)+"\nMemory: "+(prefs.getString("memory","")?:"").take(800)+"\nUser profile: "+(prefs.getString("userName","You")?:"You")+" "+(prefs.getString("userDescription","")?:"").take(600)+"\nExample dialogue: "+card.optString("mes_example").take(1200)+"\nConversation:\n"+recent+"\nRespond as "+name+"."
             val out=StringBuilder()
             check(model!=null){"No model loaded"}
-            engine.setSystemPrompt("You are a roleplay engine. Follow the selected character definition and respond only as that character.")
-            engine.sendUserPrompt(prompt,maxTokens).collect{token->out.append(token);render(name+": "+out)}
+            engine.setSystemPrompt(card.optString("system_prompt").ifBlank{"You are a roleplay engine. Follow the selected character definition and respond only as that character."})
+            engine.sendUserPrompt(prompt+"\n"+card.optString("post_history_instructions"),maxTokens).collect{token->out.append(token);render(name+": "+out)}
             if(out.isBlank()) error("Model returned no tokens. Reload the model and try a shorter character definition.")
             if(out.isNotBlank()){history.put(JSONObject().put("name",name).put("text",out.toString()));persist()}
             render();setStatus("Ready • "+model?.name)
@@ -407,20 +465,20 @@ class MainActivity : AppCompatActivity() {
     private fun settingsDialog(){
         if(busy)return
         val box=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL}
-        val turns=EditText(this).apply{hint="Replies per turn (1-5)";inputType=2;setText(autoTurns.toString())}
-        val tokens=EditText(this).apply{hint="Maximum output tokens (64-512)";inputType=2;setText(maxTokens.toString())}
-        box.addView(TextView(this).apply{text="Group replies per user message"});box.addView(turns)
-        box.addView(TextView(this).apply{text="Maximum response tokens"});box.addView(tokens)
-        androidx.appcompat.app.AlertDialog.Builder(this).setTitle("Generation settings").setView(box).setPositiveButton("Save"){_,_->
+        val turns=EditText(this).apply{hint="Risposte per turno (1-5)";inputType=2;setText(autoTurns.toString())}
+        val tokens=EditText(this).apply{hint="Token massimi (64-512)";inputType=2;setText(maxTokens.toString())}
+        box.addView(TextView(this).apply{text="Risposte del gruppo per messaggio"});box.addView(turns)
+        box.addView(TextView(this).apply{text="Token massimi per risposta"});box.addView(tokens)
+        StudioSheet().setTitle("Parametri di generazione").setView(box).setPositiveButton("Salva"){_,_->
             autoTurns=(turns.text.toString().toIntOrNull()?:1).coerceIn(1,5)
             maxTokens=(tokens.text.toString().toIntOrNull()?:256).coerceIn(64,512)
             prefs.edit().putInt("autoTurns",autoTurns).putInt("maxTokens",maxTokens).apply()
-        }.setNegativeButton("Cancel",null).show()
+        }.setNegativeButton("Annulla",null).show()
     }
     private fun memoryDialog(){
         if(busy)return
-        val field=EditText(this).apply{hint="Persistent facts for the current conversation";minLines=4;setText(prefs.getString("memory",""))}
-        androidx.appcompat.app.AlertDialog.Builder(this).setTitle("Conversation memory").setView(field).setPositiveButton("Save"){_,_->prefs.edit().putString("memory",field.text.toString()).apply()}.setNegativeButton("Cancel",null).show()
+        val field=EditText(this).apply{hint="Fatti da ricordare nella conversazione";minLines=4;setText(prefs.getString("memory",""))}
+        StudioSheet().setTitle("Memoria della conversazione").setView(field).setPositiveButton("Salva"){_,_->prefs.edit().putString("memory",field.text.toString()).apply()}.setNegativeButton("Annulla",null).show()
     }
     private suspend fun fetchJson(address:String):String=withContext(Dispatchers.IO){
         val conn=URL(address).openConnection() as HttpURLConnection
@@ -429,16 +487,16 @@ class MainActivity : AppCompatActivity() {
     }
     private fun searchModels(){
         if(busy)return
-        val field=EditText(this).apply{hint="Search GGUF models";setText("Qwen2.5-1.5B-Instruct-GGUF")}
-        androidx.appcompat.app.AlertDialog.Builder(this).setTitle("Hugging Face").setView(field).setPositiveButton("Search"){_,_->
+        val field=EditText(this).apply{hint="Cerca modelli GGUF";setText("Qwen2.5-1.5B-Instruct-GGUF")}
+        StudioSheet().setTitle("Hugging Face").setView(field).setPositiveButton("Cerca"){_,_->
             perform{
                 val q=java.net.URLEncoder.encode(field.text.toString(),"UTF-8")
                 val results=JSONArray(fetchJson("https://huggingface.co/api/models?search="+q+"&limit=25&sort=downloads&direction=-1"))
                 val ids=(0 until results.length()).map{results.getJSONObject(it).optString("id")}.filter{it.isNotBlank()}
                 if(ids.isEmpty()){setStatus("No models found");return@perform}
-                androidx.appcompat.app.AlertDialog.Builder(this).setTitle("Repositories").setItems(ids.toTypedArray()){_,i->listWeights(ids[i])}.show()
+                StudioSheet().setTitle("Repository").setItems(ids.toTypedArray()){_,i->listWeights(ids[i])}.show()
             }
-        }.setNegativeButton("Cancel",null).show()
+        }.setNegativeButton("Annulla",null).show()
     }
     private fun listWeights(id:String){
         perform{
@@ -446,7 +504,7 @@ class MainActivity : AppCompatActivity() {
             val siblings=obj.optJSONArray("siblings")?:JSONArray()
             val weights=(0 until siblings.length()).map{siblings.getJSONObject(it).optString("rfilename")}.filter{it.endsWith(".gguf",true)}
             if(weights.isEmpty()){setStatus("No GGUF files found");return@perform}
-            androidx.appcompat.app.AlertDialog.Builder(this).setTitle("Select quantization").setItems(weights.toTypedArray()){_,i->
+            StudioSheet().setTitle("Scegli quantizzazione").setItems(weights.toTypedArray()){_,i->
                 downloadDialog("https://huggingface.co/"+id+"/resolve/main/"+weights[i])
             }.show()
         }
