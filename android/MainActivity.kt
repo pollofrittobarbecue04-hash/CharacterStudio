@@ -36,10 +36,10 @@ class MainActivity : AppCompatActivity() {
     private var activeSession = -1
     private var initializing = true
     private var statusMessage = "Inizializzazione motore..."
-    private val bg = 0xff0b0e15.toInt()
-    private val panel = 0xff151b27.toInt()
-    private val accent = 0xff5275ef.toInt()
-    private val muted = 0xff9aa9bd.toInt()
+    private val bg = 0xff1e1e2e.toInt()
+    private val panel = 0xff313244.toInt()
+    private val accent = 0xffcba6f7.toInt()
+    private val muted = 0xffa6adc8.toInt()
     private var ready = false
     private var busy = false
     private var model: File? = null
@@ -104,19 +104,19 @@ class MainActivity : AppCompatActivity() {
         }
     }
     private fun dp(n:Int)=(n*resources.displayMetrics.density).toInt()
-    private fun rounded(color:Int,r:Int=18)=GradientDrawable().apply{setColor(color);cornerRadius=dp(r).toFloat()}
-    private fun textView(value:String,size:Float=16f,color:Int=Color.WHITE)=TextView(this).apply{text=value;textSize=size;setTextColor(color)}
+    private fun rounded(color:Int,r:Int=18)=GradientDrawable().apply{setColor(color);cornerRadius=dp(r).toFloat();if(color==panel)setStroke(dp(1),0xff45475a.toInt())}
+    private fun textView(value:String,size:Float=16f,color:Int=0xffcdd6f4.toInt())=TextView(this).apply{text=value;textSize=size;setTextColor(color)}
     private fun column()=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL}
     private fun card(title:String,subtitle:String="",action:()->Unit):LinearLayout=column().apply{
         background=rounded(panel);setPadding(dp(16),dp(16),dp(16),dp(16))
-        addView(textView(title,17f).apply{setTypeface(null,1)})
+        addView(textView(title,17f,accent).apply{setTypeface(null,1)})
         if(subtitle.isNotBlank())addView(textView(subtitle,13f,muted).apply{setPadding(0,dp(5),0,0)})
         isClickable=true;isFocusable=true;setOnClickListener{action()}
     }
     private fun addCard(parent:LinearLayout,v:View){parent.addView(v,LinearLayout.LayoutParams(-1,-2).apply{bottomMargin=dp(12)})}
     private fun heading(parent:LinearLayout,label:String){parent.addView(textView(label,19f).apply{setTypeface(null,1);setPadding(0,dp(12),0,dp(14))})}
     private fun button(row:LinearLayout,label:String,action:()->Unit){
-        row.addView(Button(this).apply{text=label;isAllCaps=false;setTextColor(Color.WHITE);backgroundTintList=ColorStateList.valueOf(panel);setOnClickListener{action()}},LinearLayout.LayoutParams(0,dp(54),1f).apply{marginEnd=dp(4)})
+        row.addView(Button(this).apply{text=label;isAllCaps=false;setTextColor(0xffcdd6f4.toInt());backgroundTintList=ColorStateList.valueOf(panel);setOnClickListener{action()}},LinearLayout.LayoutParams(0,dp(54),1f).apply{marginEnd=dp(4)})
     }
     private fun setStatus(value:String){statusMessage=value;if(::status.isInitialized)status.text=value}
     private fun resetPage(which:String,title:String,nav:Boolean=true):LinearLayout{
@@ -137,7 +137,7 @@ class MainActivity : AppCompatActivity() {
     }
     private fun showHome(){
         val p=resetPage("home","Character Studio")
-        addCard(p,card("＋   Nuova sessione","Scegli un personaggio e inizia una chat"){newSession(false)}.apply{background=rounded(0xff1a2845.toInt())})
+        addCard(p,card("＋   Nuova sessione","Scegli un personaggio e inizia una chat"){newSession(false)}.apply{background=rounded(0xff45475a.toInt())})
         val row=LinearLayout(this);button(row,"Chat di gruppo"){newSession(true)};button(row,"Modelli GGUF"){models()};addCard(p,row)
         val row2=LinearLayout(this);button(row2,"Personaggi ("+cards.length()+")"){showCharacters()};button(row2,"Grimorio"){loreDialog()};addCard(p,row2)
         heading(p,"Conversazioni recenti")
@@ -182,9 +182,9 @@ class MainActivity : AppCompatActivity() {
         transcript=textView("",16f).apply{setTextIsSelectable(true);setPadding(dp(8),dp(8),dp(8),dp(8))}
         scroll=ScrollView(this).apply{addView(transcript)}
         p.addView(scroll,LinearLayout.LayoutParams(-1,0,1f))
-        val row=LinearLayout(this);input=EditText(this).apply{hint="Scrivi un messaggio...";setTextColor(Color.WHITE);setHintTextColor(muted);maxLines=5;background=rounded(panel);setPadding(dp(12),dp(12),dp(12),dp(12))}
+        val row=LinearLayout(this);input=EditText(this).apply{hint="Scrivi un messaggio...";setTextColor(0xffcdd6f4.toInt());setHintTextColor(muted);maxLines=5;background=rounded(panel);setPadding(dp(12),dp(12),dp(12),dp(12))}
         row.addView(input,LinearLayout.LayoutParams(0,-2,1f))
-        send=Button(this).apply{text="➤";backgroundTintList=ColorStateList.valueOf(accent);setOnClickListener{if(busy){job?.cancel();return@setOnClickListener};val msg=input.text.toString().trim();if(!ready){toast("Carica prima un modello GGUF");models()}else if(msg.isNotEmpty()){input.text.clear();generate(msg)}else toast("Scrivi un messaggio")}}
+        send=Button(this).apply{text="➤";setTextColor(bg);backgroundTintList=ColorStateList.valueOf(accent);setOnClickListener{if(busy){job?.cancel();return@setOnClickListener};val msg=input.text.toString().trim();if(!ready){toast("Carica prima un modello GGUF");models()}else if(msg.isNotEmpty()){input.text.clear();generate(msg)}else toast("Scrivi un messaggio")}}
         row.addView(send);p.addView(row)
         val bottom=LinearLayout(this);button(bottom,"Prossimo personaggio"){generate(null)};button(bottom,"Rigenera"){regenerate()};p.addView(bottom)
         render()
