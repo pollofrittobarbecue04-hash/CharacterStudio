@@ -91,6 +91,15 @@ class MainActivity : AppCompatActivity() {
         window.statusBarColor=bg;window.navigationBarColor=bg
         shell=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;setBackgroundColor(bg);setPadding(dp(16),dp(10),dp(16),dp(12))}
         setContentView(shell)
+        androidx.core.view.WindowCompat.setDecorFitsSystemWindows(window,false)
+        window.setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
+        androidx.core.view.ViewCompat.setOnApplyWindowInsetsListener(shell){v,insets->
+            val bars=insets.getInsets(androidx.core.view.WindowInsetsCompat.Type.systemBars() or androidx.core.view.WindowInsetsCompat.Type.displayCutout())
+            val ime=insets.getInsets(androidx.core.view.WindowInsetsCompat.Type.ime())
+            v.setPadding(dp(16)+bars.left,dp(10)+bars.top,dp(16)+bars.right,dp(12)+maxOf(bars.bottom,ime.bottom));insets
+        }
+        androidx.core.view.ViewCompat.requestApplyInsets(shell)
+        shell.isFocusableInTouchMode=true
         showHome()
         lifecycleScope.launch {
             try {
@@ -160,6 +169,39 @@ class MainActivity : AppCompatActivity() {
             sv.post{val limit=(resources.displayMetrics.heightPixels*0.55).toInt();if(sv.height>limit){sv.layoutParams=sv.layoutParams.apply{height=limit}}}
             return d
         }
+    }
+    override fun dispatchTouchEvent(ev:android.view.MotionEvent):Boolean{
+        if(ev.action==android.view.MotionEvent.ACTION_DOWN){
+            val focused=currentFocus
+            if(focused is EditText){
+                val rect=android.graphics.Rect()
+                focused.getGlobalVisibleRect(rect)
+                if(!rect.contains(ev.rawX.toInt(),ev.rawY.toInt())){
+                    (getSystemService(INPUT_METHOD_SERVICE) as android.view.inputmethod.InputMethodManager).hideSoftInputFromWindow(focused.windowToken,0)
+                    focused.clearFocus()
+                }
+            }
+        }
+        return super.dispatchTouchEvent(ev)
+    }
+    private var avatarReceiver:((String)->Unit)?=null
+    private val pickAvatar=registerForActivityResult(ActivityResultContracts.OpenDocument()){uri->
+        if(uri!=null)try{
+            val bitmap=android.graphics.ImageDecoder.decodeBitmap(android.graphics.ImageDecoder.createSource(contentResolver,uri)){decoder,info,_->
+                val w=info.size.width;val h=info.size.height;val scale=minOf(1f,512f/maxOf(w,h))
+                decoder.setTargetSize(maxOf(1,(w*scale).toInt()),maxOf(1,(h*scale).toInt()))
+            }
+            val buffer=java.io.ByteArrayOutputStream()
+            bitmap.compress(android.graphics.Bitmap.CompressFormat.JPEG,85,buffer)
+            avatarReceiver?.invoke(android.util.Base64.encodeToString(buffer.toByteArray(),android.util.Base64.NO_WRAP))
+        }catch(e:Exception){showError(e)}
+        avatarReceiver=null
+    }
+    private fun avatarView(c:JSONObject,size:Int=56)=ImageView(this).apply{
+        background=rounded(0xff294c63.toInt(),16);clipToOutline=true;scaleType=ImageView.ScaleType.CENTER_CROP
+        layoutParams=LinearLayout.LayoutParams(dp(size),dp(size))
+        try{val raw=android.util.Base64.decode(c.optString("avatar_data"),android.util.Base64.DEFAULT);setImageBitmap(android.graphics.BitmapFactory.decodeByteArray(raw,0,raw.size))}catch(_:Exception){}
+        contentDescription="Immagine di "+c.optString("name")
     }
     private fun dp(n:Int)=(n*resources.displayMetrics.density).toInt()
     private fun rounded(color:Int,r:Int=18)=GradientDrawable().apply{setColor(color);cornerRadius=dp(r).toFloat();if(color==panel)setStroke(dp(1),0xff35465c.toInt())}
@@ -253,9 +295,10 @@ class MainActivity : AppCompatActivity() {
     private fun showChat(){
         val title=selected.joinToString(", "){cards.getJSONObject(it).optString("name")}
         val p=resetPage("chat",title,false)
+        val avatars=LinearLayout(this);selected.forEach{avatars.addView(avatarView(cards.getJSONObject(it),44))};p.addView(avatars)
         val actions=LinearLayout(this);button(actions,"Gruppo"){chooseGroup()};button(actions,"Memoria"){memoryDialog()};button(actions,"Modello"){models()};p.addView(actions)
         transcript=textView("",16f).apply{setTextIsSelectable(true);setPadding(dp(8),dp(8),dp(8),dp(8))}
-        scroll=ScrollView(this).apply{addView(transcript)}
+        scroll=ScrollView(this).apply{addView(transcript);setOnClickListener{input.clearFocus();(getSystemService(INPUT_METHOD_SERVICE) as android.view.inputmethod.InputMethodManager).hideSoftInputFromWindow(windowToken,0)}}
         p.addView(scroll,LinearLayout.LayoutParams(-1,0,1f))
         val row=LinearLayout(this);input=EditText(this).apply{hint="Scrivi un messaggio...";setTextColor(0xffcdd6f4.toInt());setHintTextColor(muted);maxLines=5;background=rounded(panel);setPadding(dp(12),dp(12),dp(12),dp(12))}
         row.addView(input,LinearLayout.LayoutParams(0,-2,1f))
@@ -377,11 +420,11 @@ class MainActivity : AppCompatActivity() {
         addCard(p,hero)
         val tabs=LinearLayout(this)
         addCard(p,tabs)
-        val sections=Array(3){column()}
+        val sections=Array(3){column().apply{background=rounded(panel,22);setPadding(dp(14),dp(14),dp(14),dp(14))}}
         sections.forEach{p.addView(it)}
         val fields=linkedMapOf<String,EditText>()
         fun field(parent:LinearLayout,key:String,label:String,hint:String,lines:Int=1){
-            val group=column().apply{background=rounded(panel);setPadding(dp(14),dp(12),dp(14),dp(14))}
+            val group=column().apply{setPadding(0,dp(8),0,dp(12))}
             group.addView(textView(label,15f,accent).apply{setTypeface(null,1);setPadding(0,0,0,dp(8))})
             val e=EditText(this).apply{
                 this.hint=hint;setText(old.optString(key));setTextColor(0xffcdd6f4.toInt());setHintTextColor(muted)
@@ -398,26 +441,69 @@ class MainActivity : AppCompatActivity() {
             }
             addCard(parent,group)
         }
-        heading(sections[0],"Informazioni di base")
+        heading(sections[0],"Identità del personaggio")
+        val portrait=avatarView(old,112)
+        sections[0].addView(portrait)
+        val imageActions=LinearLayout(this)
+        button(imageActions,"Scegli immagine"){avatarReceiver={data->old.put("avatar_data",data);val raw=android.util.Base64.decode(data,android.util.Base64.DEFAULT);portrait.setImageBitmap(android.graphics.BitmapFactory.decodeByteArray(raw,0,raw.size))};pickAvatar.launch(arrayOf("image/*"))}
+        button(imageActions,"Rimuovi"){old.remove("avatar_data");portrait.setImageDrawable(null)}
+        sections[0].addView(imageActions)
         field(sections[0],"name","Nome","Nome del personaggio")
         field(sections[0],"creator","Autore","Nome dell’autore")
         field(sections[0],"character_version","Versione","1.0")
         field(sections[0],"description","Descrizione","Aspetto, storia e identità",5)
         field(sections[0],"creator_notes","Definizione aggiuntiva","Altre informazioni sul personaggio",3)
         heading(sections[1],"Definizione e dialogo")
-        field(sections[1],"personality","Tratti / Personalità","Comportamento e modo di parlare",5)
+        field(sections[0],"personality","Personalità","Comportamento e modo di parlare",5)
+        field(sections[0],"costume","Costume / abbigliamento","Aspetto e vestiti",3)
         field(sections[1],"scenario","Scenario","Ambientazione e situazione iniziale",4)
         field(sections[1],"first_mes","Messaggio iniziale","Il primo messaggio del personaggio",4)
         field(sections[1],"mes_example","Esempi di dialogo","Esempi di conversazione",5)
         heading(sections[2],"Istruzioni avanzate")
         field(sections[2],"system_prompt","Prompt principale","Istruzioni specifiche per il modello",4)
         field(sections[2],"post_history_instructions","Istruzioni post-cronologia","Regole da applicare dopo la cronologia",4)
+        field(sections[2],"rulebook","Rulebook","Regole e condizioni del personaggio",4)
+        val lore=EditText(this).apply{hint="Lorebook JSON";minLines=4;setText((old.optJSONObject("character_book")?:JSONObject().put("entries",JSONArray())).toString(2));setTextColor(0xffcdd6f4.toInt());setHintTextColor(muted);background=rounded(bg,12);setPadding(dp(12),dp(12),dp(12),dp(12))}
+        heading(sections[2],"Lorebook");sections[2].addView(lore)
+        heading(sections[2],"JSON del personaggio")
+        val json=EditText(this).apply{minLines=8;maxLines=16;setTextColor(0xffcdd6f4.toInt());setHintTextColor(muted);background=rounded(bg,12);setPadding(dp(12),dp(12),dp(12),dp(12));typeface=android.graphics.Typeface.MONOSPACE;inputType=android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE}
+        var syncing=false
+        val validation=textView("JSON valido",13f,accent)
+        fun syncFields(){
+            if(syncing)return
+            syncing=true
+            fields.forEach{(key,value)->old.put(key,value.text.toString())}
+            try{old.put("character_book",JSONObject(lore.text.toString()));json.setText(old.toString(2));validation.text="JSON valido"}catch(_:Exception){validation.text="Lorebook JSON non valido"}
+            syncing=false
+        }
+        fun watch(v:EditText,action:()->Unit){v.addTextChangedListener(object:android.text.TextWatcher{
+            override fun beforeTextChanged(s:CharSequence?,start:Int,count:Int,after:Int){}
+            override fun onTextChanged(s:CharSequence?,start:Int,before:Int,count:Int){action()}
+            override fun afterTextChanged(s:android.text.Editable?){}
+        })}
+        fields.values.forEach{watch(it){syncFields()}};watch(lore){syncFields()}
+        syncFields()
+        watch(json){
+            if(!syncing){
+                try{
+                    val root=JSONObject(json.text.toString());val data=root.optJSONObject("data")?:root
+                    syncing=true
+                    val keys=old.keys().asSequence().toList();keys.forEach{if(it!="avatar_data")old.remove(it)}
+                    data.keys().forEach{key->old.put(key,data.get(key))}
+                    fields.forEach{(key,value)->value.setText(old.optString(key))}
+                    lore.setText((old.optJSONObject("character_book")?:JSONObject().put("entries",JSONArray())).toString(2))
+                    validation.text="JSON valido · campi aggiornati"
+                }catch(_:Exception){validation.text="JSON non valido · completa la sintassi"}
+                finally{syncing=false}
+            }
+        }
+        sections[2].addView(json);sections[2].addView(validation)
         val tabButtons=mutableListOf<Button>()
         fun selectTab(i:Int){
             sections.forEachIndexed{j,v->v.visibility=if(i==j)View.VISIBLE else View.GONE}
             tabButtons.forEachIndexed{j,v->v.backgroundTintList=ColorStateList.valueOf(if(i==j)accent else panel);v.setTextColor(if(i==j)bg else muted)}
         }
-        listOf("Profilo","Dialogo","Avanzate").forEachIndexed{i,label->
+        listOf("Profilo","Dialogo","Extra").forEachIndexed{i,label->
             val v=Button(this).apply{text=label;isAllCaps=false;setOnClickListener{selectTab(i)}}
             tabButtons.add(v);tabs.addView(v,LinearLayout.LayoutParams(0,dp(52),1f))
         }
@@ -427,6 +513,7 @@ class MainActivity : AppCompatActivity() {
             text=if(index<0)"Crea" else "Salva";isAllCaps=false;setTextColor(bg);backgroundTintList=ColorStateList.valueOf(accent)
             setOnClickListener{
                 if(fields["name"]!!.text.toString().isBlank()){selectTab(0);fields["name"]!!.error="Inserisci un nome";return@setOnClickListener}
+                if(validation.text.toString().contains("non valido")){selectTab(2);toast("Correggi il JSON prima di salvare");return@setOnClickListener}
                 fields.forEach{(key,value)->old.put(key,value.text.toString())}
                 if(index<0)cards.put(old)else cards.put(index,old)
                 persist();showCharacters();toast("Personaggio salvato")
@@ -469,7 +556,7 @@ class MainActivity : AppCompatActivity() {
             val lore=card.optJSONObject("character_book")?.optJSONArray("entries")
             val relevant=mutableListOf<String>()
             if(lore!=null)for(i in 0 until lore.length()){val e=lore.optJSONObject(i)?:continue;val keys=e.optJSONArray("keys")?:JSONArray();if(e.optBoolean("enabled",true)&&(e.optBoolean("constant")||(0 until keys.length()).any{recent.contains(keys.optString(it),true)}))relevant.add(e.optString("content"))}
-            val prompt="Roleplay only as "+name+". Do not speak for other participants.\n"+card.optString("description").take(3500)+"\n"+card.optString("personality").take(1000)+"\n"+card.optString("scenario").take(1000)+"\n"+relevant.joinToString("\n").take(1200)+"\nMemory: "+(prefs.getString("memory","")?:"").take(800)+"\nUser profile: "+(prefs.getString("userName","You")?:"You")+" "+(prefs.getString("userDescription","")?:"").take(600)+"\nExample dialogue: "+card.optString("mes_example").take(1200)+"\nConversation:\n"+recent+"\nRespond as "+name+"."
+            val prompt="Roleplay only as "+name+". Do not speak for other participants.\n"+card.optString("description").take(3500)+"\n"+(card.optString("personality")+"\\nCostume: "+card.optString("costume")+"\\nRules: "+card.optString("rulebook")).take(1600)+"\n"+card.optString("scenario").take(1000)+"\n"+relevant.joinToString("\n").take(1200)+"\nMemory: "+(prefs.getString("memory","")?:"").take(800)+"\nUser profile: "+(prefs.getString("userName","You")?:"You")+" "+(prefs.getString("userDescription","")?:"").take(600)+"\nExample dialogue: "+card.optString("mes_example").take(1200)+"\nConversation:\n"+recent+"\nRespond as "+name+"."
             val out=StringBuilder()
             check(model!=null){"No model loaded"}
             engine.setSystemPrompt(card.optString("system_prompt").ifBlank{"You are a roleplay engine. Follow the selected character definition and respond only as that character."})
