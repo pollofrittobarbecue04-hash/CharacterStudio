@@ -11,6 +11,8 @@ import androidx.lifecycle.lifecycleScope
 import com.arm.aichat.AiChat
 import com.arm.aichat.InferenceEngine
 import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.collect
 import org.json.*
 import java.io.File
 import java.net.URL
@@ -33,6 +35,8 @@ class MainActivity : AppCompatActivity() {
     private var selected = mutableListOf<Int>()
     private var mode = 0
     private var cursor = 0
+    private var autoTurns = 1
+    private var maxTokens = 256
     private val prefs by lazy { getSharedPreferences("studio", MODE_PRIVATE) }
     private val pickModel = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) perform { 
@@ -65,6 +69,8 @@ class MainActivity : AppCompatActivity() {
         selected = (0 until saved.length()).map { saved.getInt(it) }.filter { it in 0 until cards.length() }.toMutableList()
         if(selected.isEmpty()) selected.add(0)
         mode = prefs.getInt("mode",0)
+        autoTurns = prefs.getInt("autoTurns",1).coerceIn(1,5)
+        maxTokens = prefs.getInt("maxTokens",256).coerceIn(64,512)
         val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(16,24,16,12); setBackgroundColor(0xff17191f.toInt()) }
         status = TextView(this).apply { setTextColor(0xffb5c6e8.toInt()); text = "Character Studio • Initializing" }
         root.addView(status)
@@ -76,6 +82,10 @@ class MainActivity : AppCompatActivity() {
         button(b,"New chat"){ androidx.appcompat.app.AlertDialog.Builder(this).setMessage("Clear current conversation?").setPositiveButton("Clear"){_,_->history=JSONArray();persist();render()}.setNegativeButton("Cancel",null).show() }
         button(b,"Next speaker"){ generate(null) }
         button(b,"Stop"){ job?.cancel() }
+        val settings = LinearLayout(this); controls.addView(settings)
+        button(settings,"Settings"){ settingsDialog() }
+        button(settings,"Memory"){ memoryDialog() }
+        button(settings,"Hugging Face"){ searchModels() }
         transcript=TextView(this).apply { setTextColor(Color.WHITE); textSize=16f; setPadding(4,12,4,12); setTextIsSelectable(true) }
         scroll=ScrollView(this).apply { addView(transcript) }
         root.addView(scroll, LinearLayout.LayoutParams(-1,0,1f))
@@ -85,7 +95,10 @@ class MainActivity : AppCompatActivity() {
         row.addView(send); root.addView(row);setContentView(root);render()
         perform {
             engine=withContext(Dispatchers.Default){ AiChat.getInferenceEngine(applicationContext) }
+            withTimeout(30000){ engine.state.first { it is InferenceEngine.State.Initialized || it is InferenceEngine.State.ModelReady } }
             status.text="Import or download a GGUF model"
+            val last = prefs.getString("lastModel",null)?.let { File(modelDir(),it) }
+            if(last?.isFile == true) activate(last)
         }
     }
     private fun button(row: LinearLayout,label:String,action:()->Unit) {
@@ -103,8 +116,8 @@ class MainActivity : AppCompatActivity() {
     private suspend fun activate(file:File){
         status.text="Loading "+file.name
         ready=false
-        withContext(Dispatchers.IO){if(model!=null)engine.cleanUp();engine.loadModel(file.absolutePath)}
-        model=file;ready=true;status.text="Ready • "+file.name
+        withContext(Dispatchers.IO){if(engine.state.value is InferenceEngine.State.ModelReady || engine.state.value is InferenceEngine.State.Error)engine.cleanUp();engine.loadModel(file.absolutePath)}
+        model=file;ready=true;prefs.edit().putString("lastModel",file.name).apply();status.text="Ready • "+file.name
     }
     private fun models(){
         if(busy)return
@@ -114,8 +127,8 @@ class MainActivity : AppCompatActivity() {
             when(i){0->pickModel.launch(arrayOf("*/*"));1->downloadDialog();else->perform{activate(files[i-2])}}
         }.show()
     }
-    private fun downloadDialog(){
-        val field=EditText(this).apply{hint="https://huggingface.co/.../resolve/main/model.gguf";setSingleLine(false)}
+    private fun downloadDialog(initial:String=""){
+        val field=EditText(this).apply{hint="https://huggingface.co/.../resolve/main/model.gguf";setSingleLine(false);setText(initial)}
         androidx.appcompat.app.AlertDialog.Builder(this).setTitle("Hugging Face GGUF").setView(field).setPositiveButton("Download"){_,_->
             val address=field.text.toString().trim()
             perform{
@@ -171,18 +184,77 @@ class MainActivity : AppCompatActivity() {
         if(mode==3){androidx.appcompat.app.AlertDialog.Builder(this).setTitle("Who speaks?").setItems(selected.map{cards.getJSONObject(it).optString("name")}.toTypedArray()){_,i->reply(selected[i])}.show()}else reply(chosen)
     }
     private fun reply(index:Int){
+        perform {
+            var next=index
+            repeat(if(mode==3) 1 else autoTurns.coerceAtMost(selected.size)) {
+                replyOnce(next)
+                next=if(mode==2) selected.filter{it!=next}.randomOrNull()?:next else selected[(selected.indexOf(next)+1)%selected.size]
+            }
+        }
+    }
+    private suspend fun replyOnce(index:Int){
         val card=cards.getJSONObject(index);val name=card.optString("name")
-        perform{
+        run {
             status.text="Generating • "+name
             val recent=(maxOf(0,history.length()-12) until history.length()).joinToString("\n"){val m=history.getJSONObject(it);m.optString("name")+": "+m.optString("text").takeLast(1200)}.takeLast(4500)
             val lore=card.optJSONObject("character_book")?.optJSONArray("entries")
             val relevant=mutableListOf<String>()
             if(lore!=null)for(i in 0 until lore.length()){val e=lore.optJSONObject(i)?:continue;val keys=e.optJSONArray("keys")?:JSONArray();if(e.optBoolean("enabled",true)&&(e.optBoolean("constant")||(0 until keys.length()).any{recent.contains(keys.optString(it),true)}))relevant.add(e.optString("content"))}
-            val prompt="Roleplay only as "+name+". Do not speak for other participants.\n"+card.optString("description").take(3500)+"\n"+card.optString("personality").take(1000)+"\n"+card.optString("scenario").take(1000)+"\n"+relevant.joinToString("\n").take(1200)+"\nConversation:\n"+recent+"\nRespond as "+name+"."
+            val prompt="Roleplay only as "+name+". Do not speak for other participants.\n"+card.optString("description").take(3500)+"\n"+card.optString("personality").take(1000)+"\n"+card.optString("scenario").take(1000)+"\n"+relevant.joinToString("\n").take(1200)+"\nMemory: "+(prefs.getString("memory","")?:"").take(800)+"\nMemory: "+(prefs.getString("memory","")?:"").take(800)+"\nConversation:\n"+recent+"\nRespond as "+name+"."
             val out=StringBuilder()
-            engine.sendUserPrompt(prompt,256).collect{token->out.append(token);render(name+": "+out)}
+            val file=model ?: error("No model loaded")
+            // Reset native chat context so another character cannot inherit previous hidden turns.
+            withContext(Dispatchers.IO){ engine.cleanUp(); engine.loadModel(file.absolutePath) }
+            engine.sendUserPrompt(prompt,maxTokens).collect{token->out.append(token);render(name+": "+out)}
             if(out.isNotBlank()){history.put(JSONObject().put("name",name).put("text",out.toString()));persist()}
             render();status.text="Ready • "+model?.name
+        }
+    }
+    private fun settingsDialog(){
+        if(busy)return
+        val box=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL}
+        val turns=EditText(this).apply{hint="Replies per turn (1-5)";inputType=2;setText(autoTurns.toString())}
+        val tokens=EditText(this).apply{hint="Maximum output tokens (64-512)";inputType=2;setText(maxTokens.toString())}
+        box.addView(TextView(this).apply{text="Group replies per user message"});box.addView(turns)
+        box.addView(TextView(this).apply{text="Maximum response tokens"});box.addView(tokens)
+        androidx.appcompat.app.AlertDialog.Builder(this).setTitle("Generation settings").setView(box).setPositiveButton("Save"){_,_->
+            autoTurns=(turns.text.toString().toIntOrNull()?:1).coerceIn(1,5)
+            maxTokens=(tokens.text.toString().toIntOrNull()?:256).coerceIn(64,512)
+            prefs.edit().putInt("autoTurns",autoTurns).putInt("maxTokens",maxTokens).apply()
+        }.setNegativeButton("Cancel",null).show()
+    }
+    private fun memoryDialog(){
+        if(busy)return
+        val field=EditText(this).apply{hint="Persistent facts for the current conversation";minLines=4;setText(prefs.getString("memory",""))}
+        androidx.appcompat.app.AlertDialog.Builder(this).setTitle("Conversation memory").setView(field).setPositiveButton("Save"){_,_->prefs.edit().putString("memory",field.text.toString()).apply()}.setNegativeButton("Cancel",null).show()
+    }
+    private suspend fun fetchJson(address:String):String=withContext(Dispatchers.IO){
+        val conn=URL(address).openConnection() as HttpURLConnection
+        conn.connectTimeout=15000;conn.readTimeout=20000
+        try{require(conn.responseCode in 200..299){"HTTP "+conn.responseCode};conn.inputStream.bufferedReader().use{it.readText()}}finally{conn.disconnect()}
+    }
+    private fun searchModels(){
+        if(busy)return
+        val field=EditText(this).apply{hint="Search GGUF models";setText("Qwen2.5-1.5B-Instruct-GGUF")}
+        androidx.appcompat.app.AlertDialog.Builder(this).setTitle("Hugging Face").setView(field).setPositiveButton("Search"){_,_->
+            perform{
+                val q=java.net.URLEncoder.encode(field.text.toString(),"UTF-8")
+                val results=JSONArray(fetchJson("https://huggingface.co/api/models?search="+q+"&limit=25&sort=downloads&direction=-1"))
+                val ids=(0 until results.length()).map{results.getJSONObject(it).optString("id")}.filter{it.isNotBlank()}
+                if(ids.isEmpty()){status.text="No models found";return@perform}
+                androidx.appcompat.app.AlertDialog.Builder(this).setTitle("Repositories").setItems(ids.toTypedArray()){_,i->listWeights(ids[i])}.show()
+            }
+        }.setNegativeButton("Cancel",null).show()
+    }
+    private fun listWeights(id:String){
+        perform{
+            val obj=JSONObject(fetchJson("https://huggingface.co/api/models/"+id))
+            val siblings=obj.optJSONArray("siblings")?:JSONArray()
+            val weights=(0 until siblings.length()).map{siblings.getJSONObject(it).optString("rfilename")}.filter{it.endsWith(".gguf",true)}
+            if(weights.isEmpty()){status.text="No GGUF files found";return@perform}
+            androidx.appcompat.app.AlertDialog.Builder(this).setTitle("Select quantization").setItems(weights.toTypedArray()){_,i->
+                downloadDialog("https://huggingface.co/"+id+"/resolve/main/"+weights[i])
+            }.show()
         }
     }
     private fun render(extra:String=""){
