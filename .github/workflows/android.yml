@@ -23,7 +23,12 @@ jobs:
         run: git clone --depth 1 https://github.com/ggml-org/llama.cpp.git upstream
       - name: Build upstream baseline
         working-directory: upstream/examples/llama.android
-        run: bash gradlew assembleDebug
+        run: |
+          for attempt in 1 2 3; do
+            bash gradlew assembleDebug && exit 0
+            sleep $((attempt * 30))
+          done
+          exit 1
       - uses: actions/upload-artifact@v4
         with:
           name: llama-android-baseline
