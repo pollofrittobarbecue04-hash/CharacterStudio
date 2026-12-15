@@ -14,8 +14,11 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
-      - name: Verify preinstalled Android SDK
-        run: sdkmanager --version
+      - name: Configure Android SDK
+        uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
+          log-accepted-android-sdk-licenses: false
       - name: Fetch upstream Android inference example
         run: git clone --depth 1 https://github.com/ggml-org/llama.cpp.git upstream
       - name: Build upstream baseline
