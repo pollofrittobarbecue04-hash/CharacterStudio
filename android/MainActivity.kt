@@ -43,6 +43,7 @@ class MainActivity : AppCompatActivity() {
             val name = contentResolver.query(uri, null, null, null, null)?.use { c ->
                 if(c.moveToFirst()) c.getString(c.getColumnIndexOrThrow(android.provider.OpenableColumns.DISPLAY_NAME)) else null
             } ?: "model.gguf"
+            require(name.endsWith(".gguf",true)){"Select a GGUF model"}
             val file = File(modelDir(), File(name).name)
             withContext(Dispatchers.IO) {
                 val temp = File(file.path + ".partial")
@@ -206,6 +207,7 @@ class MainActivity : AppCompatActivity() {
             // Reset native chat context so another character cannot inherit previous hidden turns.
             withContext(Dispatchers.IO){ engine.cleanUp(); engine.loadModel(file.absolutePath) }
             engine.sendUserPrompt(prompt,maxTokens).collect{token->out.append(token);render(name+": "+out)}
+            if(out.isBlank()) error("Model returned no tokens. Reload the model and try a shorter character definition.")
             if(out.isNotBlank()){history.put(JSONObject().put("name",name).put("text",out.toString()));persist()}
             render();status.text="Ready • "+model?.name
         }
@@ -262,5 +264,5 @@ class MainActivity : AppCompatActivity() {
         scroll.post{scroll.fullScroll(View.FOCUS_DOWN)}
     }
     private fun persist(){prefs.edit().putString("cards",cards.toString()).putString("history",history.toString()).putString("selected",JSONArray(selected).toString()).putInt("mode",mode).apply()}
-    override fun onDestroy(){job?.cancel();if(::engine.isInitialized)engine.destroy();super.onDestroy()}
+    override fun onDestroy(){job?.cancel();if(isFinishing && ::engine.isInitialized)engine.destroy();super.onDestroy()}
 }
