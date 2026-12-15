@@ -195,11 +195,28 @@ class MainActivity : AppCompatActivity() {
     }
     private fun showHome(){
         val p=resetPage("home","Character Studio")
-        addCard(p,card("＋   Nuova sessione","Scegli un personaggio e inizia una chat"){newSession(false)}.apply{background=rounded(0xff45475a.toInt())})
-        val row=LinearLayout(this);button(row,"Chat di gruppo"){newSession(true)};button(row,"Modelli GGUF"){models()};addCard(p,row)
-        val row2=LinearLayout(this);button(row2,"Personaggi ("+cards.length()+")"){showCharacters()};button(row2,"Grimorio"){loreDialog()};addCard(p,row2)
+        val hero=column().apply{
+            background=GradientDrawable(GradientDrawable.Orientation.TL_BR,intArrayOf(0xff294c63.toInt(),0xff303950.toInt())).apply{cornerRadius=dp(24).toFloat()}
+            setPadding(dp(20),dp(20),dp(20),dp(20))
+            addView(textView("✦  IL TUO STUDIO",12f,accent).apply{letterSpacing=0.12f})
+            addView(textView("Ogni storia inizia qui.",25f).apply{setTypeface(null,1);setPadding(0,dp(9),0,dp(6))})
+            addView(textView("Crea personaggi, esplora mondi e conversa in locale.",14f,0xffd9d4e5.toInt()))
+            val start=Button(this@MainActivity).apply{text="＋  Nuova sessione";isAllCaps=false;setTextColor(bg);backgroundTintList=ColorStateList.valueOf(accent);setOnClickListener{newSession(false)}}
+            addView(start,LinearLayout.LayoutParams(-1,dp(54)).apply{topMargin=dp(14)})
+        }
+        addCard(p,hero)
+        fun tile(icon:String,title:String,detail:String,tint:Int,action:()->Unit)=column().apply{
+            background=rounded(panel,20);setPadding(dp(14),dp(14),dp(14),dp(14))
+            addView(textView(icon,24f,tint).apply{gravity=Gravity.CENTER;background=rounded(0xff25374b.toInt(),14)},LinearLayout.LayoutParams(dp(44),dp(44)))
+            addView(textView(title,16f).apply{setTypeface(null,1);setPadding(0,dp(10),0,dp(5))})
+            addView(textView(detail,12f,muted));setOnClickListener{action()};isFocusable=true
+        }
+        fun pair(left:View,right:View){val row=LinearLayout(this);row.addView(left,LinearLayout.LayoutParams(0,-2,1f).apply{marginEnd=dp(6)});row.addView(right,LinearLayout.LayoutParams(0,-2,1f).apply{marginStart=dp(6)});addCard(p,row)}
+        heading(p,"Il tuo spazio")
+        pair(tile("♧","Chat di gruppo","Più personaggi",accent){newSession(true)},tile("◇","Personaggi",cards.length().toString()+" nella raccolta",0xffcba6f7.toInt()){showCharacters()})
+        pair(tile("▤","Grimorio","Contesto e mondi",0xffa6e3a1.toInt()){loreDialog()},tile("⬡","Modelli GGUF",if(ready)"Modello attivo" else "Inferenza locale",0xfffab387.toInt()){models()})
         heading(p,"Conversazioni recenti")
-        if(sessions.length()==0 && history.length()==0)addCard(p,textView("Nessuna conversazione. Crea una nuova sessione.",14f,muted))
+        if(sessions.length()==0 && history.length()==0)addCard(p,card("Ancora nessuna storia","Inizia una sessione per ritrovarla qui."){newSession(false)})
         if(sessions.length()==0 && history.length()>0)addCard(p,card("Riprendi conversazione",history.length().toString()+" messaggi"){showChat()})
         for(i in sessions.length()-1 downTo 0){
             val item=sessions.optJSONObject(i)?:continue
