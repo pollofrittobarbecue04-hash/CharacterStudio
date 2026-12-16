@@ -222,7 +222,7 @@ class MainActivity : AppCompatActivity() {
     private fun resetPage(which:String,title:String,nav:Boolean=true):LinearLayout{
         screen=which;shell.removeAllViews()
         val header=LinearLayout(this).apply{gravity=Gravity.CENTER_VERTICAL}
-        if(which=="chat"||which=="characters"||which=="editor"){header.addView(textView("‹",32f,accent).apply{gravity=Gravity.CENTER;setOnClickListener{if(which=="editor")showCharacters()else showHome()}},LinearLayout.LayoutParams(dp(48),dp(48)))}
+        if(which=="chat"||which=="characters"||which=="editor"||which=="models"||which=="hf"||which=="weights"||which=="lore"){header.addView(textView("‹",32f,accent).apply{gravity=Gravity.CENTER;setOnClickListener{when(which){"editor"->showCharacters();"hf"->models();"weights"->searchModels();else->showHome()}}},LinearLayout.LayoutParams(dp(48),dp(48)))}
         header.addView(textView(title,22f).apply{setTypeface(null,1)},LinearLayout.LayoutParams(0,-2,3f))
         shell.addView(header)
         status=textView(statusMessage,12f,muted).apply{setPadding(0,dp(5),0,dp(10));visibility=if(which=="editor"||which=="characters")View.GONE else View.VISIBLE};shell.addView(status)
@@ -339,12 +339,26 @@ class MainActivity : AppCompatActivity() {
         val box=column();val n=EditText(this).apply{hint="Nome";setText(prefs.getString("userName","You"))};val d=EditText(this).apply{hint="Descrizione utente";setText(prefs.getString("userDescription",""));minLines=3};box.addView(n);box.addView(d)
         StudioSheet().setTitle("Identità utente").setView(box).setPositiveButton("Salva"){_,_->prefs.edit().putString("userName",n.text.toString()).putString("userDescription",d.text.toString()).apply();showSettings()}.setNegativeButton("Annulla",null).show()
     }
+    private fun books()=JSONArray(prefs.getString("lorebooks","[]"))
     private fun loreDialog(){
-        val names=Array(cards.length()){cards.getJSONObject(it).optString("name")}
-        StudioSheet().setTitle("Grimorio").setItems(names){_,i->
-            val c=cards.getJSONObject(i);val field=EditText(this).apply{minLines=6;setText((c.optJSONObject("character_book")?:JSONObject().put("entries",JSONArray())).toString(2))}
-            StudioSheet().setTitle(names[i]+" · Lorebook JSON").setView(field).setPositiveButton("Salva"){_,_->try{c.put("character_book",JSONObject(field.text.toString()));persist();toast("Grimorio salvato")}catch(e:Exception){showError(e)}}.setNegativeButton("Annulla",null).show()
-        }.show()
+        val p=resetPage("lore","Libreria dei grimori",false)
+        val all=books()
+        addCard(p,card("＋ Crea grimorio","Una raccolta riutilizzabile di informazioni"){editBook(-1)})
+        for(i in 0 until all.length()){
+            val book=all.getJSONObject(i)
+            addCard(p,card(book.optString("name"),(book.optJSONArray("entries")?.length()?:0).toString()+" voci"){editBook(i)})
+        }
+        if(all.length()==0)addCard(p,textView("Nessun grimorio nella libreria.",14f,muted))
+    }
+    private fun editBook(index:Int){
+        val all=books();val book=if(index<0)JSONObject().put("id",java.util.UUID.randomUUID().toString()).put("entries",JSONArray())else all.getJSONObject(index)
+        val box=column()
+        val name=EditText(this).apply{hint="Nome del grimorio";setText(book.optString("name"))}
+        val entries=EditText(this).apply{minLines=6;hint="Voci JSON";setText((book.optJSONArray("entries")?:JSONArray()).toString(2))}
+        box.addView(name);box.addView(entries)
+        StudioSheet().setTitle("Grimorio").setView(box).setPositiveButton("Salva"){_,_->
+            try{require(name.text.toString().isNotBlank()){"Inserisci un nome"};book.put("name",name.text.toString()).put("entries",JSONArray(entries.text.toString()));if(index<0)all.put(book)else all.put(index,book);prefs.edit().putString("lorebooks",all.toString()).apply();loreDialog()}catch(e:Exception){showError(e)}
+        }.setNegativeButton("Annulla",null).show()
     }
     private val exportBackup=registerForActivityResult(ActivityResultContracts.CreateDocument("application/json")){uri->
         if(uri!=null)try{persist();val data=JSONObject().put("cards",cards).put("sessions",sessions).put("history",history).put("selected",JSONArray(selected)).put("activeSession",activeSession).put("memory",prefs.getString("memory",""));contentResolver.openOutputStream(uri)!!.bufferedWriter().use{it.write(data.toString())};toast("Backup salvato")}catch(e:Exception){showError(e)}
@@ -374,12 +388,26 @@ class MainActivity : AppCompatActivity() {
         model=file;ready=true;prefs.edit().putString("lastModel",file.name).apply();setStatus("Ready • "+file.name)
     }
     private fun models(){
-        if(busy)return
+        val p=resetPage("models","Modelli IA",false)
+        val add=LinearLayout(this)
+        button(add,"＋ Hugging Face"){searchModels()}
+        button(add,"＋ File locale"){if(!busy)pickModel.launch(arrayOf("*/*"))else toast("Operazione in corso")}
+        addCard(p,add)
+        heading(p,"Pronti all’uso")
         val files=modelDir().listFiles()?.filter{it.name.endsWith(".gguf",true)}?:emptyList()
-        val labels=listOf("Import from phone","Download from Hugging Face URL")+files.map{it.name}
-        StudioSheet().setTitle("Modelli").setItems(labels.toTypedArray()){_,i->
-            when(i){0->pickModel.launch(arrayOf("*/*"));1->downloadDialog();else->perform{activate(files[i-2])}}
-        }.show()
+        if(files.isEmpty())addCard(p,card("Nessun modello locale","Importa un GGUF o cerca su Hugging Face"){searchModels()})
+        files.forEach{file->
+            val box=column().apply{background=rounded(panel);setPadding(dp(14),dp(14),dp(14),dp(14))}
+            box.addView(textView(file.name,16f).apply{setTypeface(null,1)})
+            box.addView(textView(String.format(java.util.Locale.ITALY,"%.2f GB",file.length()/1e9)+(if(ready&&model==file)" · Attivo" else ""),13f,muted))
+            val actions=LinearLayout(this)
+            button(actions,"Carica"){if(!busy)perform{activate(file)}else toast("Operazione in corso")}
+            button(actions,"Elimina"){if(busy||model==file)toast("Non puoi eliminare un modello attivo o in uso")else StudioSheet().setTitle("Eliminare "+file.name+"?").setPositiveButton("Elimina"){_,_->if(file.delete())models()else toast("Eliminazione non riuscita")}.setNegativeButton("Annulla",null).show()}
+            box.addView(actions);addCard(p,box)
+        }
+        heading(p,"Disponibili da scaricare")
+        addCard(p,card("Esplora Hugging Face","Cerca repository e quantizzazioni GGUF"){searchModels()})
+        addCard(p,card("URL diretto","Scarica da un collegamento GGUF"){downloadDialog()})
     }
     private fun downloadDialog(initial:String=""){
         val field=EditText(this).apply{hint="https://huggingface.co/.../resolve/main/model.gguf";setSingleLine(false);setText(initial)}
@@ -462,9 +490,13 @@ class MainActivity : AppCompatActivity() {
         heading(sections[2],"Istruzioni avanzate")
         field(sections[2],"system_prompt","Prompt principale","Istruzioni specifiche per il modello",4)
         field(sections[2],"post_history_instructions","Istruzioni post-cronologia","Regole da applicare dopo la cronologia",4)
-        field(sections[2],"rulebook","Rulebook","Regole e condizioni del personaggio",4)
-        val lore=EditText(this).apply{hint="Lorebook JSON";minLines=4;setText((old.optJSONObject("character_book")?:JSONObject().put("entries",JSONArray())).toString(2));setTextColor(0xffcdd6f4.toInt());setHintTextColor(muted);background=rounded(bg,12);setPadding(dp(12),dp(12),dp(12),dp(12))}
-        heading(sections[2],"Lorebook");sections[2].addView(lore)
+        heading(sections[2],"Grimorio associato")
+        val bookLabel=textView("Nessun grimorio",15f,accent)
+        fun refreshBook(){val all=books();val match=(0 until all.length()).map{all.getJSONObject(it)}.firstOrNull{it.optString("id")==old.optString("lorebook_id")};bookLabel.text=match?.optString("name")?:if(old.has("character_book"))"Grimorio incorporato nel JSON" else "Nessun grimorio"}
+        refreshBook();sections[2].addView(bookLabel)
+        val bookRow=LinearLayout(this)
+        button(bookRow,"Associa"){val all=books();val names=arrayOf("Nessuno") + Array(all.length()){all.getJSONObject(it).optString("name")};StudioSheet().setTitle("Scegli grimorio").setItems(names){_,i->if(i==0)old.remove("lorebook_id")else old.put("lorebook_id",all.getJSONObject(i-1).optString("id"));refreshBook()}.show()}
+        sections[2].addView(bookRow)
         heading(sections[2],"JSON del personaggio")
         val json=EditText(this).apply{minLines=8;maxLines=16;setTextColor(0xffcdd6f4.toInt());setHintTextColor(muted);background=rounded(bg,12);setPadding(dp(12),dp(12),dp(12),dp(12));typeface=android.graphics.Typeface.MONOSPACE;inputType=android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE}
         var syncing=false
@@ -473,7 +505,7 @@ class MainActivity : AppCompatActivity() {
             if(syncing)return
             syncing=true
             fields.forEach{(key,value)->old.put(key,value.text.toString())}
-            try{old.put("character_book",JSONObject(lore.text.toString()));json.setText(old.toString(2));validation.text="JSON valido"}catch(_:Exception){validation.text="Lorebook JSON non valido"}
+            json.setText(old.toString(2));validation.text="JSON valido"
             syncing=false
         }
         fun watch(v:EditText,action:()->Unit){v.addTextChangedListener(object:android.text.TextWatcher{
@@ -481,7 +513,7 @@ class MainActivity : AppCompatActivity() {
             override fun onTextChanged(s:CharSequence?,start:Int,before:Int,count:Int){action()}
             override fun afterTextChanged(s:android.text.Editable?){}
         })}
-        fields.values.forEach{watch(it){syncFields()}};watch(lore){syncFields()}
+        fields.values.forEach{watch(it){syncFields()}};bookRow.getChildAt(0).setOnTouchListener{_,_->false}
         syncFields()
         watch(json){
             if(!syncing){
@@ -491,7 +523,7 @@ class MainActivity : AppCompatActivity() {
                     val keys=old.keys().asSequence().toList();keys.forEach{if(it!="avatar_data")old.remove(it)}
                     data.keys().forEach{key->old.put(key,data.get(key))}
                     fields.forEach{(key,value)->value.setText(old.optString(key))}
-                    lore.setText((old.optJSONObject("character_book")?:JSONObject().put("entries",JSONArray())).toString(2))
+                    refreshBook()
                     validation.text="JSON valido · campi aggiornati"
                 }catch(_:Exception){validation.text="JSON non valido · completa la sintassi"}
                 finally{syncing=false}
@@ -553,7 +585,7 @@ class MainActivity : AppCompatActivity() {
         run {
             setStatus("Generating • "+name)
             val recent=(maxOf(0,history.length()-12) until history.length()).joinToString("\n"){val m=history.getJSONObject(it);m.optString("name")+": "+m.optString("text").takeLast(1200)}.takeLast(4500)
-            val lore=card.optJSONObject("character_book")?.optJSONArray("entries")
+            val all=books();val associated=(0 until all.length()).map{all.getJSONObject(it)}.firstOrNull{it.optString("id")==card.optString("lorebook_id")};val lore=associated?.optJSONArray("entries")?:card.optJSONObject("character_book")?.optJSONArray("entries")
             val relevant=mutableListOf<String>()
             if(lore!=null)for(i in 0 until lore.length()){val e=lore.optJSONObject(i)?:continue;val keys=e.optJSONArray("keys")?:JSONArray();if(e.optBoolean("enabled",true)&&(e.optBoolean("constant")||(0 until keys.length()).any{recent.contains(keys.optString(it),true)}))relevant.add(e.optString("content"))}
             val prompt="Roleplay only as "+name+". Do not speak for other participants.\n"+card.optString("description").take(3500)+"\n"+(card.optString("personality")+"\\nCostume: "+card.optString("costume")+"\\nRules: "+card.optString("rulebook")).take(1600)+"\n"+card.optString("scenario").take(1000)+"\n"+relevant.joinToString("\n").take(1200)+"\nMemory: "+(prefs.getString("memory","")?:"").take(800)+"\nUser profile: "+(prefs.getString("userName","You")?:"You")+" "+(prefs.getString("userDescription","")?:"").take(600)+"\nExample dialogue: "+card.optString("mes_example").take(1200)+"\nConversation:\n"+recent+"\nRespond as "+name+"."
@@ -590,27 +622,58 @@ class MainActivity : AppCompatActivity() {
         try{require(conn.responseCode in 200..299){"HTTP "+conn.responseCode};conn.inputStream.bufferedReader().use{it.readText()}}finally{conn.disconnect()}
     }
     private fun searchModels(){
-        if(busy)return
-        val field=EditText(this).apply{hint="Cerca modelli GGUF";setText("Qwen2.5-1.5B-Instruct-GGUF")}
-        StudioSheet().setTitle("Hugging Face").setView(field).setPositiveButton("Cerca"){_,_->
-            perform{
-                val q=java.net.URLEncoder.encode(field.text.toString(),"UTF-8")
-                val results=JSONArray(fetchJson("https://huggingface.co/api/models?search="+q+"&limit=25&sort=downloads&direction=-1"))
-                val ids=(0 until results.length()).map{results.getJSONObject(it).optString("id")}.filter{it.isNotBlank()}
-                if(ids.isEmpty()){setStatus("No models found");return@perform}
-                StudioSheet().setTitle("Repository").setItems(ids.toTypedArray()){_,i->listWeights(ids[i])}.show()
+        if(busy){toast("Operazione in corso");return}
+        val p=resetPage("hf","Hugging Face",false)
+        val field=EditText(this).apply{hint="Cerca modelli GGUF";setSingleLine(true);setTextColor(0xffcdd6f4.toInt());setHintTextColor(muted);background=rounded(panel,16);setPadding(dp(14),dp(12),dp(14),dp(12))}
+        addCard(p,field)
+        val author=EditText(this).apply{hint="Autore (facoltativo)";setSingleLine(true);setTextColor(0xffcdd6f4.toInt());setHintTextColor(muted);background=rounded(panel,16);setPadding(dp(14),dp(12),dp(14),dp(12))}
+        addCard(p,author)
+        val sort=Spinner(this).apply{adapter=ArrayAdapter(this@MainActivity,android.R.layout.simple_spinner_dropdown_item,arrayOf("Rilevanza","Download","Mi piace","Ultimo aggiornamento"))}
+        p.addView(sort)
+        val results=column()
+        var queryJob:Job?=null
+        fun load(){
+            queryJob?.cancel()
+            results.removeAllViews();results.addView(textView("Caricamento…",14f,muted))
+            val q=java.net.URLEncoder.encode(field.text.toString().trim(),"UTF-8")
+            val who=java.net.URLEncoder.encode(author.text.toString().trim(),"UTF-8")
+            val order=arrayOf("","&sort=downloads&direction=-1","&sort=likes&direction=-1","&sort=lastModified&direction=-1")[sort.selectedItemPosition.coerceIn(0,3)]
+            queryJob=lifecycleScope.launch{
+                try{
+                    val data=JSONArray(fetchJson("https://huggingface.co/api/models?filter=gguf&limit=50&search="+q+(if(who.isBlank())"" else "&author="+who)+order))
+                    if(screen!="hf")return@launch
+                    results.removeAllViews()
+                    for(i in 0 until data.length()){
+                        val obj=data.getJSONObject(i);val id=obj.optString("id",obj.optString("modelId"))
+                        if(id.isBlank())continue
+                        addCard(results,card(id.substringAfter("/"),id.substringBefore("/")+" · ↓ "+obj.optLong("downloads")+" · ♡ "+obj.optLong("likes")){queryJob?.cancel();listWeights(id)})
+                    }
+                    if(data.length()==0)results.addView(textView("Nessun modello trovato",14f,muted))
+                }catch(e:CancellationException){throw e}catch(e:Exception){results.removeAllViews();results.addView(textView("Ricerca non riuscita: "+e.message,14f,muted))}
             }
-        }.setNegativeButton("Annulla",null).show()
+        }
+        val row=LinearLayout(this);button(row,"Cerca"){load()};addCard(p,row);p.addView(results)
+        field.setOnEditorActionListener{_,_,_->load();true}
+        load()
     }
     private fun listWeights(id:String){
-        perform{
-            val obj=JSONObject(fetchJson("https://huggingface.co/api/models/"+id))
-            val siblings=obj.optJSONArray("siblings")?:JSONArray()
-            val weights=(0 until siblings.length()).map{siblings.getJSONObject(it).optString("rfilename")}.filter{it.endsWith(".gguf",true)}
-            if(weights.isEmpty()){setStatus("No GGUF files found");return@perform}
-            StudioSheet().setTitle("Scegli quantizzazione").setItems(weights.toTypedArray()){_,i->
-                downloadDialog("https://huggingface.co/"+id+"/resolve/main/"+weights[i])
-            }.show()
+        val p=resetPage("weights","Quantizzazioni",false)
+        heading(p,id)
+        val loading=textView("Caricamento dei file…",14f,muted);p.addView(loading)
+        lifecycleScope.launch{
+            try{
+                val obj=JSONObject(fetchJson("https://huggingface.co/api/models/"+id+"?blobs=true"))
+                if(screen!="weights")return@launch
+                p.removeView(loading)
+                val siblings=obj.optJSONArray("siblings")?:JSONArray()
+                for(i in 0 until siblings.length()){
+                    val item=siblings.getJSONObject(i);val name=item.optString("rfilename")
+                    if(!name.endsWith(".gguf",true))continue
+                    val size=item.optLong("size",0)
+                    addCard(p,card(name,if(size>0)String.format(java.util.Locale.ITALY,"%.2f GB · Scarica",size/1e9) else "Scarica GGUF"){downloadDialog("https://huggingface.co/"+id+"/resolve/main/"+name)})
+                }
+                if(p.childCount<=1)p.addView(textView("Nessun GGUF disponibile",14f,muted))
+            }catch(e:Exception){loading.text="Errore: "+e.message}
         }
     }
     private fun render(extra:String=""){
