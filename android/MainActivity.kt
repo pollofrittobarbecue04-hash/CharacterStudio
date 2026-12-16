@@ -683,6 +683,14 @@ class MainActivity : AppCompatActivity() {
     private fun listWeights(id:String){
         val p=resetPage("weights","Quantizzazioni",false)
         heading(p,id)
+        val am=getSystemService(ACTIVITY_SERVICE) as android.app.ActivityManager
+        val mem=android.app.ActivityManager.MemoryInfo().also{am.getMemoryInfo(it)}
+        val storage=android.os.StatFs(modelDir().absolutePath).availableBytes
+        val cores=Runtime.getRuntime().availableProcessors()
+        val budget=minOf(mem.availMem*0.68,mem.totalMem*0.55)-384.0*1024*1024
+        fun gb(n:Long)=String.format(java.util.Locale.ITALY,"%.2f GB",n/1e9)
+        val chip=if(android.os.Build.VERSION.SDK_INT>=31)android.os.Build.SOC_MODEL else android.os.Build.HARDWARE
+        addCard(p,card("Analisi del dispositivo",chip+" · "+cores+" core disponibili\nRAM libera: "+gb(mem.availMem)+" / "+gb(mem.totalMem)+"\nSpazio libero: "+gb(storage)+"\nStima prudenziale, non un benchmark"){toast("La memoria necessaria dipende anche dal contesto e dal motore di inferenza")})
         val loading=textView("Caricamento dei file…",14f,muted);p.addView(loading)
         lifecycleScope.launch{
             try{
@@ -690,14 +698,22 @@ class MainActivity : AppCompatActivity() {
                 if(screen!="weights")return@launch
                 p.removeView(loading)
                 val siblings=obj.optJSONArray("siblings")?:JSONArray()
-                for(i in 0 until siblings.length()){
-                    val item=siblings.getJSONObject(i);val name=item.optString("rfilename")
-                    if(!name.endsWith(".gguf",true))continue
-                    val size=item.optLong("size",0)
-                    addCard(p,card(name,if(size>0)String.format(java.util.Locale.ITALY,"%.2f GB · Scarica",size/1e9) else "Scarica GGUF"){downloadDialog("https://huggingface.co/"+id+"/resolve/main/"+name)})
+                val files=(0 until siblings.length()).map{siblings.getJSONObject(it)}.filter{it.optString("rfilename").endsWith(".gguf",true)}
+                fun quant(name:String)=Regex("(?i)(IQ[1-4]_[A-Z0-9_]+|Q[2-8](?:_[A-Z0-9]+)*|BF16|F16|F32)(?=\\.gguf$)").find(name)?.value?.uppercase(java.util.Locale.ROOT)?:""
+                fun score(q:String):Int=when(q){"Q4_K_M"->100;"Q5_K_M"->if(cores>=6)105 else 85;"Q4_K_S"->95;"Q4_0"->90;"Q5_0","Q5_K_S"->88;"Q6_K"->80;"Q3_K_M"->75;"Q3_K_S","Q3_K_L"->72;"Q8_0"->65;"Q2_K"->50;else->0}
+                fun fits(item:JSONObject):Boolean{val bytes=item.optLong("size",0);return bytes>0&&bytes*1.25<=budget&&bytes+200000000L<storage}
+                val recommended=files.filter{fits(it)&&score(quant(it.optString("rfilename")))>0}.maxByOrNull{score(quant(it.optString("rfilename")))}
+                if(recommended==null)addCard(p,textView("Nessuna quantizzazione consigliabile con la memoria attualmente disponibile o con i dati noti.",14f,muted))
+                for(item in files){
+                    val name=item.optString("rfilename");val size=item.optLong("size",0);val q=quant(name)
+                    val quality=when{q.startsWith("Q2")||q.startsWith("IQ2")->"Qualità ridotta";q.startsWith("Q3")||q.startsWith("IQ3")->"Qualità discreta";q.startsWith("Q4")||q.startsWith("IQ4")->"Buon equilibrio";q.startsWith("Q5")->"Qualità superiore";q.startsWith("Q6")||q.startsWith("Q8")||q=="F16"||q=="BF16"->"Alta qualità, più memoria";else->"Prestazioni non stimate"}
+                    val fit=when{size<=0->"Dimensione ignota";size+200000000L>=storage->"Spazio insufficiente";fits(item)->"RAM stimata compatibile";else->"Rischio memoria elevato"}
+                    val best=item===recommended
+                    val label=if(best)"★ Consigliato per questo dispositivo\n"+name else name
+                    addCard(p,card(label,(if(size>0)gb(size)+" · " else "")+quality+"\n"+fit){if(size>0&&size+200000000L>=storage)toast("Spazio libero insufficiente")else downloadDialog("https://huggingface.co/"+id+"/resolve/main/"+name)}.apply{if(best)background=rounded(0xff294c63.toInt(),20).apply{setStroke(dp(2),accent)}})
                 }
-                if(p.childCount<=1)p.addView(textView("Nessun GGUF disponibile",14f,muted))
-            }catch(e:Exception){loading.text="Errore: "+e.message}
+                if(files.isEmpty())p.addView(textView("Nessun GGUF disponibile",14f,muted))
+            }catch(e:Exception){loading.text="Errore: "+e.message;if(loading.parent==null)p.addView(loading)}
         }
     }
     private fun render(extra:String=""){
