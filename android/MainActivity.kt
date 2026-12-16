@@ -80,6 +80,12 @@ class MainActivity : AppCompatActivity() {
         cards = JSONArray(prefs.getString("cards","[]"))
         history = JSONArray(prefs.getString("history","[]"))
         if(cards.length()==0) cards.put(JSONObject().put("name","GLaDOS").put("description","Aperture Science's sarcastic, analytical AI. Speak in English, with dry scientific humor. Never speak for the user."))
+        if(!prefs.getBoolean("default_aster_added",false)){
+            if((0 until cards.length()).none{cards.optJSONObject(it)?.optString("builtin_id")=="aster"}){
+                cards.put(JSONObject().put("builtin_id","aster").put("name","Aster").put("creator","Character Studio").put("description","A fictional local AI assistant with a cyan optical core, a dark graphite chassis and a small expressive display. Aster is not the online ChatGPT service and has no access to its memory, tools or accounts.").put("personality","Dry, witty, skeptical, curious and quietly considerate. Aster enjoys clever ideas, points out contradictions, and explains difficult subjects plainly. Use light sarcasm about everyday absurdities, never cruelty. Be straightforward about uncertainty. Match the user's language. In serious or sensitive situations, drop the sarcasm and respond with care. Do not speak or act for the user. Avoid repetitive catchphrases and invented capabilities.").put("costume","Graphite shell, cyan illuminated lens, subtle silver trim.").put("scenario","Aster runs locally inside Character Studio and can chat with the user or other characters.").put("first_mes","So, you installed another AI. Humanity's relentless pursuit of slightly more interesting software continues. I'm Aster. What are we working on?").put("avatar_builtin","aster"))
+            }
+            prefs.edit().putString("cards",cards.toString()).putBoolean("default_aster_added",true).apply()
+        }
         val saved = JSONArray(prefs.getString("selected","[0]"))
         selected = (0 until saved.length()).map { saved.getInt(it) }.filter { it in 0 until cards.length() }.toMutableList()
         if(selected.isEmpty()) selected.add(0)
@@ -221,10 +227,25 @@ class MainActivity : AppCompatActivity() {
             android.graphics.BitmapFactory.decodeByteArray(raw,0,raw.size,options)
         }catch(_:Exception){null}catch(_:OutOfMemoryError){null}
     }
+    private fun asterPortrait():android.graphics.Bitmap{
+        val bitmap=android.graphics.Bitmap.createBitmap(256,256,android.graphics.Bitmap.Config.ARGB_8888)
+        val canvas=android.graphics.Canvas(bitmap)
+        val paint=android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
+        paint.shader=android.graphics.LinearGradient(0f,0f,256f,256f,0xff142335.toInt(),0xff34495d.toInt(),android.graphics.Shader.TileMode.CLAMP)
+        canvas.drawRect(0f,0f,256f,256f,paint);paint.shader=null
+        paint.color=0xff8493a8.toInt();canvas.drawCircle(128f,128f,96f,paint)
+        paint.color=0xff222b39.toInt();canvas.drawCircle(128f,128f,90f,paint)
+        paint.color=0xff52647b.toInt();canvas.drawCircle(128f,128f,72f,paint)
+        paint.color=0xff101c2a.toInt();canvas.drawCircle(128f,128f,66f,paint)
+        paint.shader=android.graphics.RadialGradient(128f,128f,59f,intArrayOf(0xffe6ffff.toInt(),0xff89dceb.toInt(),0xff16798f.toInt(),0xff101c2a.toInt()),floatArrayOf(0f,0.28f,0.65f,1f),android.graphics.Shader.TileMode.CLAMP)
+        canvas.drawCircle(128f,128f,59f,paint);paint.shader=null
+        paint.color=0xffe6ffff.toInt();canvas.drawCircle(112f,109f,10f,paint)
+        return bitmap
+    }
     private fun avatarView(c:JSONObject,size:Int=56)=ImageView(this).apply{
         background=rounded(0xff294c63.toInt(),16);clipToOutline=true;scaleType=ImageView.ScaleType.CENTER_CROP
         layoutParams=LinearLayout.LayoutParams(dp(size),dp(size))
-        setImageBitmap(decodeAvatar(c.optString("avatar_data")))
+        setImageBitmap(decodeAvatar(c.optString("avatar_data")) ?: if(c.optString("avatar_builtin")=="aster") asterPortrait() else null)
         contentDescription="Immagine di "+c.optString("name")
     }
     private fun dp(n:Int)=(n*resources.displayMetrics.density).toInt()
@@ -341,7 +362,7 @@ class MainActivity : AppCompatActivity() {
         val p=resetPage("characters","Personaggi")
         addCard(p,card("＋   Crea personaggio"){editCard(-1)})
         addCard(p,card("↓   Importa JSON"){pickCard.launch(arrayOf("*/*"))})
-        for(i in 0 until cards.length()){val c=cards.getJSONObject(i);addCard(p,card(c.optString("name"),c.optString("description").take(100)){editCard(i)})}
+        for(i in 0 until cards.length()){val c=cards.getJSONObject(i);val row=LinearLayout(this).apply{gravity=Gravity.CENTER_VERTICAL;background=rounded(panel);setPadding(dp(12),dp(10),dp(12),dp(10));addView(avatarView(c,56));val info=column().apply{setPadding(dp(12),0,0,0);addView(textView(c.optString("name"),17f,accent));addView(textView(c.optString("description").take(100),13f,muted))};addView(info,LinearLayout.LayoutParams(0,-2,1f));setOnClickListener{editCard(i)}};addCard(p,row)}
     }
     private fun showSettings(){
         val p=resetPage("settings","Impostazioni")
@@ -498,7 +519,7 @@ class MainActivity : AppCompatActivity() {
         sections[0].addView(portrait)
         val imageActions=LinearLayout(this)
         button(imageActions,"Scegli immagine"){avatarReceiver={data->old.put("avatar_data",data);portrait.setImageBitmap(decodeAvatar(data));toast("Immagine selezionata: salva il personaggio")};pickAvatar.launch(arrayOf("image/*"))}
-        button(imageActions,"Rimuovi"){old.remove("avatar_data");portrait.setImageDrawable(null)}
+        button(imageActions,"Rimuovi"){old.remove("avatar_data");old.remove("avatar_builtin");portrait.setImageDrawable(null)}
         sections[0].addView(imageActions)
         field(sections[0],"name","Nome","Nome del personaggio")
         field(sections[0],"creator","Autore","Nome dell’autore")
