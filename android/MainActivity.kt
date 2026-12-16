@@ -348,7 +348,7 @@ class MainActivity : AppCompatActivity() {
     }
     private fun startSession(indexes:List<Int>){
         persist()
-        selected=indexes.toMutableList();history=JSONArray();cursor=0
+        selected=indexes.toMutableList();history=JSONArray();cursor=0;resetDionaeaContext()
         activeSession=sessions.length()
         val title=indexes.joinToString(", "){cards.getJSONObject(it).optString("name")}
         sessions.put(JSONObject().put("title",title))
@@ -358,7 +358,7 @@ class MainActivity : AppCompatActivity() {
     private fun openSession(i:Int){
         if(busy){toast("Operazione in corso");return}
         persist();val c=sessions.getJSONObject(i);activeSession=i
-        history=c.optJSONArray("history")?:JSONArray()
+        history=c.optJSONArray("history")?:JSONArray();resetDionaeaContext()
         val a=c.optJSONArray("selected")?:JSONArray().put(0)
         selected=(0 until a.length()).map{a.getInt(it)}.filter{it in 0 until cards.length()}.toMutableList()
         if(selected.isEmpty())selected.add(0)
@@ -377,42 +377,63 @@ class MainActivity : AppCompatActivity() {
     private fun activeDionaea():Int=(0..2).firstOrNull{assignedMode(it)==model&&model!=null&&ready}?:prefs.getInt("dionaeaActive",0).coerceIn(0,2)
     private var suggestedMode=-1
     private var previousSuggestion=-1
+    private var turnNumber=0
     private var lastSwitchAt=-100
     private var evaluatedAt=-1
+    private var automaticFrom=-1
+    private var automaticAt=-100
     private fun learningData(i:Int)=JSONObject(prefs.getString("dionaeaWords"+i,"{}")?:"{}")
+    private val dionaeaStop=setOf("the","and","that","this","with","from","have","your","you","was","were","what","when","where","which","then","there","they","their","just","would","could","should","about","some","very","sono","come","della","delle","quello","questa","anche","per","che","non","una","gli","con","dopo","prima","quando","ancora","sono","stato","stessa","questo","quindi","diciamo","magari","loro","degli")
+    private val dionaeaRegex=Regex("[\\p{L}]{3,32}")
+    private fun wordsIn(text:String):Set<String> = dionaeaRegex.findAll(text.takeLast(2500).lowercase(java.util.Locale.ROOT)).map{it.value}.filter{it !in dionaeaStop}.take(120).toSet()
+    private fun latestUserWords():Set<String>{
+        for(j in history.length()-1 downTo maxOf(0,history.length()-8)){
+            val m=history.optJSONObject(j)?:continue
+            if(m.optString("role")=="user"||m.optString("name")==prefs.getString("userName","You"))return wordsIn(m.optString("text"))
+        }
+        return emptySet()
+    }
     private fun contextWords():Set<String>{
-        val text=(maxOf(0,history.length()-3) until history.length()).joinToString(" "){history.optJSONObject(it)?.optString("text","")?:""}
-        val stop=setOf("the","and","that","this","with","from","have","your","you","was","were","sono","come","della","delle","quello","questa","anche","per","che","non","una","gli","con")
-        return Regex("[\\p{L}]{3,}").findAll(text.lowercase(java.util.Locale.ROOT)).map{it.value}.filter{it !in stop}.take(120).toSet()
+        val draft=if(screen=="chat"&&::input.isInitialized)wordsIn(input.text.toString())else emptySet()
+        return if(draft.isNotEmpty())draft else latestUserWords()
+    }
+    private fun addDionaeaVote(accepted:Boolean){
+        val votes=(prefs.getString("dionaeaVotes","")?:"")+(if(accepted)"1" else "0")
+        prefs.edit().putString("dionaeaVotes",votes.takeLast(10)).apply()
     }
     private fun learnMode(i:Int){
         val words=contextWords()
-        if(words.isEmpty())return
-        val data=learningData(i)
-        data.keys().asSequence().toList().forEach{k->if(k !in words)data.put(k,data.optInt(k)-1)}
-        words.forEach{k->data.put(k,(data.optInt(k)+2).coerceAtMost(30))}
-        val top=data.keys().asSequence().filter{data.optInt(it)>0}.sortedByDescending{data.optInt(it)}.take(10).toList()
-        val saved=JSONObject();top.forEach{saved.put(it,data.optInt(it))}
-        val accepted=if(suggestedMode==i)1 else 0
-        val recent=(prefs.getString("dionaeaVotes","")?:"")
-        val votes=if(suggestedMode>=0)(recent+accepted.toString()).takeLast(10)else recent
-        prefs.edit().putString("dionaeaWords"+i,saved.toString()).putInt("dionaeaExamples",prefs.getInt("dionaeaExamples",0)+1).putString("dionaeaVotes",votes).apply()
-        suggestedMode=-1;previousSuggestion=-1;lastSwitchAt=history.length();refreshDionaea()
+        if(automaticFrom>=0&&turnNumber-automaticAt<=3){
+            if(i==automaticFrom){addDionaeaVote(false);addDionaeaVote(false);addDionaeaVote(false)}
+            automaticFrom=-1
+        }
+        if(words.isNotEmpty()){
+            val data=learningData(i)
+            data.keys().asSequence().toList().forEach{k->if(k !in words)data.put(k,data.optInt(k)-1)}
+            words.forEach{k->val overlap=(0..2).filter{it!=i}.count{learningData(it).optInt(k)>0};data.put(k,(data.optInt(k)+if(overlap==0)2 else 1).coerceAtMost(30))}
+            val top=data.keys().asSequence().filter{data.optInt(it)>0}.sortedWith(compareByDescending<String>{data.optInt(it)}.thenByDescending{it in words}).take(10).toList()
+            val saved=JSONObject();top.forEach{saved.put(it,data.optInt(it))}
+            prefs.edit().putString("dionaeaWords"+i,saved.toString()).putInt("dionaeaExamples",prefs.getInt("dionaeaExamples",0)+1).apply()
+            if(suggestedMode>=0)addDionaeaVote(suggestedMode==i)
+        }
+        suggestedMode=-1;previousSuggestion=-1;lastSwitchAt=turnNumber;refreshDionaea()
     }
     private fun evaluateDionaea():Int{
-        if(!prefs.getBoolean("dionaeaLearning",true)||evaluatedAt==history.length())return -1
-        evaluatedAt=history.length()
-        val words=contextWords()
-        val scores=(0..2).map{i->val d=learningData(i);val matches=words.filter{d.optInt(it)>0};if(assignedMode(i)==null||matches.size<2)0 else matches.sumOf{d.optInt(it)}}
+        if(!prefs.getBoolean("dionaeaLearning",true)||evaluatedAt==turnNumber)return -1
+        evaluatedAt=turnNumber
+        val words=latestUserWords()
+        val dictionaries=(0..2).map{learningData(it)}
+        val scores=(0..2).map{i->val d=dictionaries[i];val matches=words.filter{d.optInt(it)>0};if(assignedMode(i)==null||matches.size<2)0 else matches.sumOf{k->(d.optInt(k)-(0..2).filter{it!=i}.maxOf{dictionaries[it].optInt(k)}).coerceAtLeast(0)}}
         val best=(0..2).maxByOrNull{scores[it]}?:0
         val runner=(0..2).filter{it!=best}.maxOf{scores[it]}
-        val candidate=if(prefs.getInt("dionaeaExamples",0)>=10&&scores[best]>=4&&scores[best]>runner+2&&best!=activeDionaea())best else -1
+        val candidate=if(prefs.getInt("dionaeaExamples",0)>=10&&scores[best]>=4&&scores[best]>runner+2&&scores[best]>=runner*1.5&&best!=activeDionaea())best else -1
         val confirmed=candidate>=0&&candidate==previousSuggestion
-        if(suggestedMode>=0&&candidate!=suggestedMode){val votes=(prefs.getString("dionaeaVotes","")?:"")+"0";prefs.edit().putString("dionaeaVotes",votes.takeLast(10)).apply()}
+        if(suggestedMode>=0&&candidate!=suggestedMode)addDionaeaVote(false)
         previousSuggestion=candidate;suggestedMode=candidate;refreshDionaea()
         val votes=prefs.getString("dionaeaVotes","")?:""
-        return if(confirmed&&prefs.getBoolean("dionaeaAuto",false)&&votes.length>=10&&votes.count{it=='1'}>=8&&history.length()-lastSwitchAt>=5)candidate else -1
+        return if(confirmed&&prefs.getBoolean("dionaeaAuto",false)&&votes.length>=10&&votes.count{it=='1'}>=8&&turnNumber-lastSwitchAt>=5)candidate else -1
     }
+    private fun resetDionaeaContext(){suggestedMode=-1;previousSuggestion=-1;automaticFrom=-1;evaluatedAt=turnNumber;lastSwitchAt=turnNumber-5;refreshDionaea()}
     private fun dionaeaSettings(){
         val box=column()
         val learning=CheckBox(this).apply{text="Learn from manual selections";isChecked=prefs.getBoolean("dionaeaLearning",true)}
@@ -817,7 +838,7 @@ class MainActivity : AppCompatActivity() {
     }
     private fun generate(user:String?){
         if(!ready||busy){toast("Carica un modello o attendi l’operazione in corso");return}
-        if(user!=null){history.put(JSONObject().put("role","user").put("name",prefs.getString("userName","You")?:"You").put("text",user));persist();render()}
+        if(user!=null){turnNumber++;history.put(JSONObject().put("role","user").put("name",prefs.getString("userName","You")?:"You").put("text",user));persist();render()}
         val chosen=when(mode){
             0->selected.firstOrNull{user?.contains(cards.getJSONObject(it).optString("name"),true)==true}?:selected[cursor++ % selected.size]
             2->selected.random()
@@ -828,7 +849,7 @@ class MainActivity : AppCompatActivity() {
     private fun reply(index:Int){
         val target=evaluateDionaea()
         perform {
-            if(target in 0..2){val file=assignedMode(target);if(file!=null){val prior=model;try{activate(file);assignDionaea(target,file);lastSwitchAt=history.length();suggestedMode=-1;refreshDionaea()}catch(e:CancellationException){throw e}catch(e:Exception){if(prior!=null)activate(prior)else throw e}}}
+            if(target in 0..2){val file=assignedMode(target);if(file!=null){val prior=model;val priorMode=activeDionaea();try{activate(file);assignDionaea(target,file);lastSwitchAt=turnNumber;automaticFrom=priorMode;automaticAt=turnNumber;suggestedMode=-1;previousSuggestion=-1;refreshDionaea()}catch(e:CancellationException){throw e}catch(e:Exception){if(prior!=null)activate(prior)else throw e}}}
             var next=index
             repeat(if(mode==3) 1 else autoTurns.coerceAtMost(selected.size)) {
                 replyOnce(next)
