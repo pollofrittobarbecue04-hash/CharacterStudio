@@ -807,25 +807,43 @@ class MainActivity : AppCompatActivity() {
         try{require(conn.responseCode in 200..299){"HTTP "+conn.responseCode};conn.inputStream.bufferedReader().use{it.readText()}}finally{conn.disconnect()}
     }
     private fun searchModels(){
-        if(busy){toast("Operazione in corso");return}
+        if(busy){toast("Operation in progress");return}
         val p=resetPage("hf","Hugging Face",false)
-        val field=EditText(this).apply{hint="Cerca modelli GGUF";setSingleLine(true);setTextColor(0xffcdd6f4.toInt());setHintTextColor(muted);background=rounded(panel,16);setPadding(dp(14),dp(12),dp(14),dp(12))}
+        val field=EditText(this).apply{hint="Search GGUF models";setSingleLine(true);setTextColor(0xffcdd6f4.toInt());setHintTextColor(muted);background=rounded(panel,16);setPadding(dp(14),dp(12),dp(14),dp(12))}
         addCard(p,field)
-        val author=EditText(this).apply{hint="Autore (facoltativo)";setSingleLine(true);setTextColor(0xffcdd6f4.toInt());setHintTextColor(muted);background=rounded(panel,16);setPadding(dp(14),dp(12),dp(14),dp(12))}
+        val author=EditText(this).apply{hint="Author (optional)";setSingleLine(true);setTextColor(0xffcdd6f4.toInt());setHintTextColor(muted);background=rounded(panel,16);setPadding(dp(14),dp(12),dp(14),dp(12))}
         addCard(p,author)
-        val sort=Spinner(this).apply{adapter=ArrayAdapter(this@MainActivity,android.R.layout.simple_spinner_dropdown_item,arrayOf("Rilevanza","Download","Mi piace","Ultimo aggiornamento"))}
+        val sort=Spinner(this).apply{adapter=ArrayAdapter(this@MainActivity,android.R.layout.simple_spinner_dropdown_item,arrayOf("Relevance","Downloads","Likes","Recently updated"))}
         p.addView(sort)
+        heading(p,"Purpose")
+        val purposes=arrayOf("All models","General Assistant","Roleplay","Romance","Adult / NSFW","Creative Writing","Multilingual")
+        val terms=arrayOf(arrayOf(""),arrayOf("instruct","assistant"),arrayOf("roleplay","role-play","rp"),arrayOf("romance","romantic"),arrayOf("nsfw","adult"),arrayOf("creative-writing","storytelling","writer"),arrayOf("multilingual"))
+        val category=Spinner(this).apply{adapter=ArrayAdapter(this@MainActivity,android.R.layout.simple_spinner_dropdown_item,purposes)}
+        p.addView(category)
+        p.addView(textView("Categories use repository names and metadata, not quality benchmarks.",12f,muted))
         val results=column()
         var queryJob:Job?=null
         fun load(){
             queryJob?.cancel()
-            results.removeAllViews();results.addView(textView("Caricamento…",14f,muted))
-            val q=java.net.URLEncoder.encode(field.text.toString().trim(),"UTF-8")
+            results.removeAllViews();results.addView(textView("Loading…",14f,muted))
+            val query=field.text.toString().trim();val chosen=category.selectedItemPosition.coerceIn(0,purposes.lastIndex)
             val who=java.net.URLEncoder.encode(author.text.toString().trim(),"UTF-8")
             val order=arrayOf("","&sort=downloads&direction=-1","&sort=likes&direction=-1","&sort=lastModified&direction=-1")[sort.selectedItemPosition.coerceIn(0,3)]
             queryJob=lifecycleScope.launch{
                 try{
-                    val data=JSONArray(fetchJson("https://huggingface.co/api/models?filter=gguf&limit=50&search="+q+(if(who.isBlank())"" else "&author="+who)+order))
+                    val merged=linkedMapOf<String,JSONObject>()
+                    val searches=if(query.isNotBlank())arrayOf(query)else terms[chosen]
+                    for(term in searches){
+                        val q=java.net.URLEncoder.encode(term,"UTF-8")
+                        val batch=JSONArray(fetchJson("https://huggingface.co/api/models?filter=gguf&limit=50&full=true&search="+q+(if(who.isBlank())"" else "&author="+who)+order))
+                        for(j in 0 until batch.length()){
+                            val obj=batch.getJSONObject(j);val id=obj.optString("id",obj.optString("modelId"))
+                            val metadata=(id+" "+obj.optJSONArray("tags").toString()).lowercase(java.util.Locale.ROOT)
+                            if(id.isNotBlank()&&(chosen==0||terms[chosen].any{metadata.contains(it)}))merged[id]=obj
+                        }
+                    }
+                    val entries=when(sort.selectedItemPosition){1->merged.values.sortedByDescending{it.optLong("downloads")};2->merged.values.sortedByDescending{it.optLong("likes")};3->merged.values.sortedByDescending{it.optString("lastModified")};else->merged.values.toList()}
+                    val data=JSONArray(entries.take(100))
                     if(screen!="hf")return@launch
                     results.removeAllViews()
                     for(i in 0 until data.length()){
@@ -833,11 +851,11 @@ class MainActivity : AppCompatActivity() {
                         if(id.isBlank())continue
                         addCard(results,card(id.substringAfter("/"),id.substringBefore("/")+" · ↓ "+obj.optLong("downloads")+" · ♡ "+obj.optLong("likes")){queryJob?.cancel();listWeights(id)})
                     }
-                    if(data.length()==0)results.addView(textView("Nessun modello trovato",14f,muted))
-                }catch(e:CancellationException){throw e}catch(e:Exception){results.removeAllViews();results.addView(textView("Ricerca non riuscita: "+e.message,14f,muted))}
+                    if(data.length()==0)results.addView(textView("No matching models found. Try All models.",14f,muted))
+                }catch(e:CancellationException){throw e}catch(e:Exception){results.removeAllViews();results.addView(textView("Search failed: "+e.message,14f,muted))}
             }
         }
-        val row=LinearLayout(this);button(row,"Cerca"){load()};addCard(p,row);p.addView(results)
+        val row=LinearLayout(this);button(row,"Search"){load()};addCard(p,row);p.addView(results)
         field.setOnEditorActionListener{_,_,_->load();true}
         load()
     }
