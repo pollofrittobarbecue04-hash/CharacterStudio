@@ -72,7 +72,7 @@ class MainActivity : AppCompatActivity() {
             val root = JSONObject(contentResolver.openInputStream(uri)!!.bufferedReader().use { it.readText() })
             val d = root.optJSONObject("data") ?: root
             require(d.optString("name").isNotBlank())
-            cards.put(d); persist(); showCharacters(); toast("Personaggio importato")
+            cards.put(d); persist(); editCard(cards.length()-1); toast("Personaggio importato · campi compilati")
         } catch(e: Exception) { showError(e) }
     }
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -217,7 +217,7 @@ class MainActivity : AppCompatActivity() {
                         android.util.Base64.encodeToString(buffer.toByteArray(),android.util.Base64.NO_WRAP)
                     }finally{bitmap.recycle()}
                 }
-                if(screen=="editor")receiver(data)
+                if(screen=="editor"||screen=="profile")receiver(data)
             }catch(e:CancellationException){throw e}catch(e:Exception){toast("Immagine non importata: "+(e.message?:"formato non supportato"))}catch(e:OutOfMemoryError){toast("Memoria insufficiente per questa immagine")}
         }
     }
@@ -387,9 +387,47 @@ class MainActivity : AppCompatActivity() {
         addCard(p,card("Backup e ripristino","Esporta o importa personaggi e conversazioni"){backupDialog()})
         addCard(p,card("Info","Character Studio · motore locale llama.cpp"){toast("Inferenza offline, nessuna chiave API richiesta")})
     }
+    private var jsonReceiver:((JSONObject)->Unit)?=null
+    private val pickProfileJson=registerForActivityResult(ActivityResultContracts.OpenDocument()){uri->
+        val callback=jsonReceiver;jsonReceiver=null
+        if(uri!=null&&callback!=null)try{
+            val root=JSONObject(contentResolver.openInputStream(uri)!!.bufferedReader().use{it.readText()})
+            callback(root.optJSONObject("data")?:root)
+        }catch(e:Exception){showError(e)}
+    }
     private fun profileDialog(){
-        val box=column();val n=EditText(this).apply{hint="Nome";setText(prefs.getString("userName","You"))};val d=EditText(this).apply{hint="Descrizione utente";setText(prefs.getString("userDescription",""));minLines=3};box.addView(n);box.addView(d)
-        StudioSheet().setTitle("Identità utente").setView(box).setPositiveButton("Salva"){_,_->prefs.edit().putString("userName",n.text.toString()).putString("userDescription",d.text.toString()).apply();showSettings()}.setNegativeButton("Annulla",null).show()
+        val draft=JSONObject(prefs.getString("userProfile","{}")?:"{}")
+        if(!draft.has("name"))draft.put("name",prefs.getString("userName","You"))
+        if(!draft.has("description"))draft.put("description",prefs.getString("userDescription",""))
+        val p=resetPage("profile","Identità utente",false)
+        val portrait=avatarView(draft,112);p.addView(portrait)
+        val imageRow=LinearLayout(this)
+        button(imageRow,"Scegli immagine"){avatarReceiver={data->draft.put("avatar_data",data);portrait.setImageBitmap(decodeAvatar(data))};pickAvatar.launch(arrayOf("image/*"))}
+        button(imageRow,"Rimuovi"){draft.remove("avatar_data");portrait.setImageDrawable(null)}
+        addCard(p,imageRow)
+        val fields=linkedMapOf<String,EditText>()
+        for((key,label) in listOf("name" to "Nome","description" to "Descrizione","personality" to "Personalità","appearance" to "Aspetto","costume" to "Abbigliamento","scenario" to "Contesto")){
+            heading(p,label)
+            val e=EditText(this).apply{hint=label;setText(draft.optString(key));minLines=if(key=="name")1 else 3;setTextColor(0xffcdd6f4.toInt());setHintTextColor(muted);background=rounded(panel,12);setPadding(dp(12),dp(12),dp(12),dp(12));inputType=android.text.InputType.TYPE_CLASS_TEXT or (if(key=="name")0 else android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE)}
+            fields[key]=e;addCard(p,e)
+        }
+        heading(p,"JSON identità")
+        val json=EditText(this).apply{minLines=6;maxLines=14;setTextColor(0xffcdd6f4.toInt());background=rounded(panel,12);setPadding(dp(12),dp(12),dp(12),dp(12));inputType=android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE;typeface=android.graphics.Typeface.MONOSPACE}
+        val validation=textView("JSON valido",13f,accent)
+        var syncing=false;var valid=true
+        fun sync(){if(syncing)return;syncing=true;fields.forEach{(k,v)->draft.put(k,v.text.toString())};val clean=JSONObject(draft.toString());clean.remove("avatar_data");json.setText(clean.toString(2));valid=true;validation.text="JSON valido";syncing=false}
+        fun applyData(data:JSONObject){syncing=true;try{val copy=JSONObject(data.toString());val avatar=draft.optString("avatar_data");draft.keys().asSequence().toList().forEach{draft.remove(it)};copy.keys().forEach{draft.put(it,copy.get(it))};if(!draft.has("avatar_data")&&avatar.isNotBlank())draft.put("avatar_data",avatar);fields.forEach{(k,v)->v.setText(draft.optString(k))};portrait.setImageBitmap(decodeAvatar(draft.optString("avatar_data")));valid=true;validation.text="JSON valido · campi aggiornati"}finally{syncing=false}}
+        fun watch(e:EditText,fn:()->Unit){e.addTextChangedListener(object:android.text.TextWatcher{override fun beforeTextChanged(s:CharSequence?,start:Int,count:Int,after:Int){};override fun onTextChanged(s:CharSequence?,start:Int,before:Int,count:Int){fn()};override fun afterTextChanged(s:android.text.Editable?){}})}
+        fields.values.forEach{watch(it){sync()}};sync()
+        watch(json){if(!syncing)try{val root=JSONObject(json.text.toString());applyData(root.optJSONObject("data")?:root)}catch(_:Exception){valid=false;validation.text="JSON non valido"}}
+        button(p,"Importa file JSON"){jsonReceiver={data->if(screen=="profile"){applyData(data);sync()}};pickProfileJson.launch(arrayOf("*/*"))}
+        addCard(p,json);p.addView(validation)
+        val actions=LinearLayout(this);button(actions,"Annulla"){showSettings()};button(actions,"Salva"){
+            if(!valid){toast("Correggi il JSON");return@button}
+            if(fields["name"]!!.text.toString().isBlank()){toast("Inserisci un nome");return@button}
+            fields.forEach{(k,v)->draft.put(k,v.text.toString())}
+            prefs.edit().putString("userProfile",draft.toString()).putString("userName",draft.optString("name")).putString("userDescription",listOf("description","personality","appearance","costume","scenario").map{draft.optString(it)}.filter{it.isNotBlank()}.joinToString("\n")).apply();showSettings()
+        };shell.addView(actions)
     }
     private fun books()=JSONArray(prefs.getString("lorebooks","[]"))
     private fun loreDialog(){
@@ -573,7 +611,7 @@ class MainActivity : AppCompatActivity() {
                     val root=JSONObject(json.text.toString());val data=root.optJSONObject("data")?:root
                     syncing=true
                     val keys=old.keys().asSequence().toList();keys.forEach{if(it!="avatar_data")old.remove(it)}
-                    data.keys().forEach{key->if(key!="avatar_data")old.put(key,data.get(key))}
+                    data.keys().forEach{key->old.put(key,data.get(key))}
                     fields.forEach{(key,value)->value.setText(old.optString(key))}
                     refreshBook()
                     validation.text="JSON valido · campi aggiornati"
@@ -581,6 +619,7 @@ class MainActivity : AppCompatActivity() {
                 finally{syncing=false}
             }
         }
+        button(sections[2],"Importa file JSON"){jsonReceiver={data->if(screen=="editor"){json.setText(data.toString(2));portrait.setImageBitmap(decodeAvatar(old.optString("avatar_data")))}};pickProfileJson.launch(arrayOf("*/*"))}
         sections[2].addView(json);sections[2].addView(validation)
         val tabButtons=mutableListOf<Button>()
         fun selectTab(i:Int){
@@ -615,7 +654,7 @@ class MainActivity : AppCompatActivity() {
     }
     private fun generate(user:String?){
         if(!ready||busy){toast("Carica un modello o attendi l’operazione in corso");return}
-        if(user!=null){history.put(JSONObject().put("name","You").put("text",user));persist();render()}
+        if(user!=null){history.put(JSONObject().put("name",prefs.getString("userName","You")?:"You").put("text",user));persist();render()}
         val chosen=when(mode){
             0->selected.firstOrNull{user?.contains(cards.getJSONObject(it).optString("name"),true)==true}?:selected[cursor++ % selected.size]
             2->selected.random()
