@@ -375,7 +375,54 @@ class MainActivity : AppCompatActivity() {
         return if(n.isBlank())null else File(modelDir(),File(n).name).takeIf{it.isFile}
     }
     private fun activeDionaea():Int=(0..2).firstOrNull{assignedMode(it)==model&&model!=null&&ready}?:prefs.getInt("dionaeaActive",0).coerceIn(0,2)
-    private fun refreshDionaea(){val i=activeDionaea();dionaeaButton?.apply{text=dionaeaIcons[i];setTextColor(dionaeaColors[i]);contentDescription="Model mode: "+dionaeaNames[i]}}
+    private var suggestedMode=-1
+    private var previousSuggestion=-1
+    private var lastSwitchAt=-100
+    private var evaluatedAt=-1
+    private fun learningData(i:Int)=JSONObject(prefs.getString("dionaeaWords"+i,"{}")?:"{}")
+    private fun contextWords():Set<String>{
+        val text=(maxOf(0,history.length()-3) until history.length()).joinToString(" "){history.optJSONObject(it)?.optString("text","")?:""}
+        val stop=setOf("the","and","that","this","with","from","have","your","you","was","were","sono","come","della","delle","quello","questa","anche","per","che","non","una","gli","con")
+        return Regex("[\\p{L}]{3,}").findAll(text.lowercase(java.util.Locale.ROOT)).map{it.value}.filter{it !in stop}.take(120).toSet()
+    }
+    private fun learnMode(i:Int){
+        val words=contextWords()
+        if(words.isEmpty())return
+        val data=learningData(i)
+        data.keys().asSequence().toList().forEach{k->if(k !in words)data.put(k,data.optInt(k)-1)}
+        words.forEach{k->data.put(k,(data.optInt(k)+2).coerceAtMost(30))}
+        val top=data.keys().asSequence().filter{data.optInt(it)>0}.sortedByDescending{data.optInt(it)}.take(10).toList()
+        val saved=JSONObject();top.forEach{saved.put(it,data.optInt(it))}
+        val accepted=if(suggestedMode==i)1 else 0
+        val recent=(prefs.getString("dionaeaVotes","")?:"")
+        val votes=if(suggestedMode>=0)(recent+accepted.toString()).takeLast(10)else recent
+        prefs.edit().putString("dionaeaWords"+i,saved.toString()).putInt("dionaeaExamples",prefs.getInt("dionaeaExamples",0)+1).putString("dionaeaVotes",votes).apply()
+        suggestedMode=-1;previousSuggestion=-1;lastSwitchAt=history.length();refreshDionaea()
+    }
+    private fun evaluateDionaea():Int{
+        if(!prefs.getBoolean("dionaeaLearning",true)||evaluatedAt==history.length())return -1
+        evaluatedAt=history.length()
+        val words=contextWords()
+        val scores=(0..2).map{i->val d=learningData(i);val matches=words.filter{d.optInt(it)>0};if(assignedMode(i)==null||matches.size<2)0 else matches.sumOf{d.optInt(it)}}
+        val best=(0..2).maxByOrNull{scores[it]}?:0
+        val runner=(0..2).filter{it!=best}.maxOf{scores[it]}
+        val candidate=if(prefs.getInt("dionaeaExamples",0)>=10&&scores[best]>=4&&scores[best]>runner+2&&best!=activeDionaea())best else -1
+        val confirmed=candidate>=0&&candidate==previousSuggestion
+        if(suggestedMode>=0&&candidate!=suggestedMode){val votes=(prefs.getString("dionaeaVotes","")?:"")+"0";prefs.edit().putString("dionaeaVotes",votes.takeLast(10)).apply()}
+        previousSuggestion=candidate;suggestedMode=candidate;refreshDionaea()
+        val votes=prefs.getString("dionaeaVotes","")?:""
+        return if(confirmed&&prefs.getBoolean("dionaeaAuto",false)&&votes.length>=10&&votes.count{it=='1'}>=8&&history.length()-lastSwitchAt>=5)candidate else -1
+    }
+    private fun dionaeaSettings(){
+        val box=column()
+        val learning=CheckBox(this).apply{text="Learn from manual selections";isChecked=prefs.getBoolean("dionaeaLearning",true)}
+        val auto=CheckBox(this).apply{text="Allow automatic switching";isChecked=prefs.getBoolean("dionaeaAuto",false)}
+        box.addView(learning);box.addView(auto)
+        box.addView(textView("Manual examples: "+prefs.getInt("dionaeaExamples",0)+" / 10",14f,muted))
+        val row=LinearLayout(this);button(row,"Reset learning"){for(i in 0..2)prefs.edit().remove("dionaeaWords"+i).apply();prefs.edit().remove("dionaeaExamples").remove("dionaeaVotes").apply();suggestedMode=-1;previousSuggestion=-1;refreshDionaea();toast("Learning reset")};box.addView(row)
+        StudioSheet().setTitle("Dionaea").setView(box).setPositiveButton("Save"){_,_->prefs.edit().putBoolean("dionaeaLearning",learning.isChecked).putBoolean("dionaeaAuto",auto.isChecked).apply();if(!learning.isChecked){suggestedMode=-1;previousSuggestion=-1};refreshDionaea()}.show()
+    }
+    private fun refreshDionaea(){val i=activeDionaea();dionaeaButton?.apply{text=dionaeaIcons[i];setTextColor(dionaeaColors[i]);background=rounded(panel,50).apply{if(suggestedMode in 0..2)setStroke(dp(2),dionaeaColors[suggestedMode])};contentDescription="Model mode: "+dionaeaNames[i]+if(suggestedMode>=0)" · Suggested: "+dionaeaNames[suggestedMode] else ""}}
     private fun assignDionaea(i:Int,file:File){prefs.edit().putString("dionaeaModel"+i,file.name).putInt("dionaeaActive",i).apply();refreshDionaea()}
     private fun chooseDionaea(anchor:View){
         if(busy){toast("Operation in progress");return}
@@ -385,7 +432,7 @@ class MainActivity : AppCompatActivity() {
         for(i in 0..2){
             val file=assignedMode(i)
             val label=(if(file==null)"🔒 " else dionaeaIcons[i]+" ")+dionaeaNames[i]+if(file!=null&&ready&&file==model)"  ✓" else ""
-            val item=textView(label,16f,if(file==null)muted else dionaeaColors[i]).apply{setPadding(dp(12),dp(12),dp(12),dp(12));setOnClickListener{popup.dismiss();if(file==null)configureDionaea(i)else if(file!=model||!ready)perform{activate(file);assignDionaea(i,file)}else assignDionaea(i,file)};setOnLongClickListener{popup.dismiss();configureDionaea(i);true}}
+            val item=textView(label,16f,if(file==null)muted else dionaeaColors[i]).apply{setPadding(dp(12),dp(12),dp(12),dp(12));setOnClickListener{popup.dismiss();if(file==null)configureDionaea(i)else if(file!=model||!ready)perform{activate(file);assignDionaea(i,file);if(prefs.getBoolean("dionaeaLearning",true))learnMode(i)}else{assignDionaea(i,file);if(prefs.getBoolean("dionaeaLearning",true))learnMode(i)}};setOnLongClickListener{popup.dismiss();configureDionaea(i);true}}
             menu.addView(item)
         }
         menu.measure(View.MeasureSpec.makeMeasureSpec(dp(188),View.MeasureSpec.EXACTLY),View.MeasureSpec.makeMeasureSpec(0,View.MeasureSpec.UNSPECIFIED))
@@ -470,6 +517,7 @@ class MainActivity : AppCompatActivity() {
         addCard(p,card("Libreria identità","Crea, seleziona e modifica profili"){personaLibrary()})
         addCard(p,card("Aspetto chat","Dimensione testo e sfondo"){appearanceDialog()})
         addCard(p,card("Prestazioni","RAM e ultima generazione"){performanceDialog()})
+        addCard(p,card("Dionaea","Learning and automatic model switching"){dionaeaSettings()})
         heading(p,"Configurazione modello")
         addCard(p,card(model?.name?:"Nessun modello",if(ready)"● Disponibile" else "Importa un GGUF o caricalo"){models()})
         addCard(p,card("Hugging Face","Cerca e scarica i modelli"){searchModels()})
@@ -778,7 +826,9 @@ class MainActivity : AppCompatActivity() {
         if(mode==3){StudioSheet().setTitle("Chi parla?").setItems(selected.map{cards.getJSONObject(it).optString("name")}.toTypedArray()){_,i->reply(selected[i])}.show()}else reply(chosen)
     }
     private fun reply(index:Int){
+        val target=evaluateDionaea()
         perform {
+            if(target in 0..2){val file=assignedMode(target);if(file!=null){val prior=model;try{activate(file);assignDionaea(target,file);lastSwitchAt=history.length();suggestedMode=-1;refreshDionaea()}catch(e:CancellationException){throw e}catch(e:Exception){if(prior!=null)activate(prior)else throw e}}}
             var next=index
             repeat(if(mode==3) 1 else autoTurns.coerceAtMost(selected.size)) {
                 replyOnce(next)
