@@ -336,7 +336,7 @@ class MainActivity : AppCompatActivity() {
         activeSession=sessions.length()
         val title=indexes.joinToString(", "){cards.getJSONObject(it).optString("name")}
         sessions.put(JSONObject().put("title",title))
-        for(i in indexes){val c=cards.getJSONObject(i);val first=c.optString("first_mes");if(first.isNotBlank())history.put(JSONObject().put("name",c.optString("name")).put("text",first))}
+        for(i in indexes){val c=cards.getJSONObject(i);val first=c.optString("first_mes").replace("{{char}}",c.optString("name")).replace("{{user}}",prefs.getString("userName","You")?:"You");if(first.isNotBlank())history.put(JSONObject().put("role","assistant").put("speaker",i).put("name",c.optString("name")).put("text",first))}
         prefs.edit().remove("memory").apply();persist();showChat()
     }
     private fun openSession(i:Int){
@@ -407,6 +407,7 @@ class MainActivity : AppCompatActivity() {
     private fun showCharacters(){
         val p=resetPage("characters","Personaggi")
         addCard(p,card("＋   Crea personaggio"){editCard(-1)})
+        addCard(p,card("＋ Narratore","Descrive ambiente ed eventi senza controllare l’utente"){val n=JSONObject().put("name","Narratore").put("description","An impartial fictional narrator describing the environment, events, and consequences. Do not speak or act for the user or other named participants. Keep continuity.").put("personality","Vivid, concise, consistent, and attentive to details.");cards.put(n);persist();editCard(cards.length()-1)})
         addCard(p,card("↓   Importa JSON"){pickCard.launch(arrayOf("*/*"))})
         for(i in 0 until cards.length()){val c=cards.getJSONObject(i);val row=LinearLayout(this).apply{gravity=Gravity.CENTER_VERTICAL;background=rounded(panel);setPadding(dp(12),dp(10),dp(12),dp(10));addView(avatarView(c,56));val info=column().apply{setPadding(dp(12),0,0,0);addView(textView(c.optString("name"),17f,accent));addView(textView(c.optString("description").take(100),13f,muted))};addView(info,LinearLayout.LayoutParams(0,-2,1f));setOnClickListener{editCard(i)}};addCard(p,row)}
     }
@@ -638,6 +639,7 @@ class MainActivity : AppCompatActivity() {
         field(sections[1],"first_mes","Messaggio iniziale","Il primo messaggio del personaggio",4)
         field(sections[1],"mes_example","Esempi di dialogo","Esempi di conversazione",5)
         heading(sections[2],"Istruzioni avanzate")
+        field(sections[2],"rulebook","Rulebook","Regole del mondo e limiti del personaggio",4)
         field(sections[2],"system_prompt","Prompt principale","Istruzioni specifiche per il modello",4)
         field(sections[2],"post_history_instructions","Istruzioni post-cronologia","Regole da applicare dopo la cronologia",4)
         heading(sections[2],"Grimorio associato")
@@ -738,12 +740,26 @@ class MainActivity : AppCompatActivity() {
             val recent=(maxOf(0,history.length()-12) until history.length()).joinToString("\n"){val m=history.getJSONObject(it);m.optString("name")+": "+m.optString("text").takeLast(1200)}.takeLast(4500)
             val all=books();val associated=(0 until all.length()).map{all.getJSONObject(it)}.firstOrNull{it.optString("id")==card.optString("lorebook_id")};val lore=associated?.optJSONArray("entries")?:card.optJSONObject("character_book")?.optJSONArray("entries")
             val relevant=mutableListOf<String>()
-            if(lore!=null)for(i in 0 until lore.length()){val e=lore.optJSONObject(i)?:continue;val keys=e.optJSONArray("keys")?:JSONArray();if(e.optBoolean("enabled",true)&&(e.optBoolean("constant")||(0 until keys.length()).any{recent.contains(keys.optString(it),true)}))relevant.add(e.optString("content"))}
+            if(lore!=null){
+                val ordered=(0 until lore.length()).mapNotNull{lore.optJSONObject(it)}.sortedByDescending{it.optInt("priority",it.optInt("insertion_order",0))}
+                var remaining=1200
+                for(e in ordered){
+                    if(!e.optBoolean("enabled",true))continue
+                    val keys=e.optJSONArray("keys")?:JSONArray()
+                    val secondary=e.optJSONArray("secondary_keys")?:JSONArray()
+                    val scan=recent.takeLast(e.optInt("scan_chars",4500).coerceIn(100,4500))
+                    val primary=e.optBoolean("constant")||(0 until keys.length()).any{keys.optString(it).isNotBlank()&&scan.contains(keys.optString(it),true)}
+                    val second=!e.optBoolean("selective")||(0 until secondary.length()).any{secondary.optString(it).isNotBlank()&&scan.contains(secondary.optString(it),true)}
+                    if(primary&&second&&kotlin.random.Random.nextInt(100)<e.optInt("probability",100).coerceIn(0,100)&&remaining>0){
+                        val content=e.optString("content").take(minOf(remaining,e.optInt("max_chars",1200).coerceIn(1,1200)));relevant.add(content);remaining-=content.length
+                    }
+                }
+            }
             val prompt="Roleplay only as "+name+". Do not speak for other participants.\n"+card.optString("description").take(3500)+"\n"+(card.optString("personality")+"\\nCostume: "+card.optString("costume")+"\\nRules: "+card.optString("rulebook")).take(1600)+"\n"+card.optString("scenario").take(1000)+"\n"+relevant.joinToString("\n").take(1200)+"\nMemory: "+(prefs.getString("memory","")?:"").take(800)+"\nUser profile: "+(prefs.getString("userName","You")?:"You")+" "+(prefs.getString("userDescription","")?:"").take(600)+"\nExample dialogue: "+card.optString("mes_example").take(1200)+"\nConversation:\n"+recent+"\nRespond as "+name+"."
             val out=StringBuilder();val started=android.os.SystemClock.elapsedRealtime();lastChunks=0;lastPromptChars=prompt.length+card.optString("post_history_instructions").length
             check(model!=null){"No model loaded"}
             engine.setSystemPrompt(card.optString("system_prompt").ifBlank{"You are a roleplay engine. Follow the selected character definition and respond only as that character."})
-            engine.sendUserPrompt(prompt+"\n"+card.optString("post_history_instructions"),maxTokens).collect{token->out.append(token);lastChunks++;render(name+": "+out)}
+            engine.sendUserPrompt((prompt+"\n"+card.optString("post_history_instructions")).replace("{{char}}",name).replace("{{user}}",prefs.getString("userName","You")?:"You"),maxTokens).collect{token->out.append(token);lastChunks++;render(name+": "+out)}
             if(out.isBlank()) error("Model returned no tokens. Reload the model and try a shorter character definition.")
             lastSeconds=(android.os.SystemClock.elapsedRealtime()-started)/1000.0
             if(out.isNotBlank()){val m=JSONObject().put("role","assistant").put("speaker",index).put("name",name).put("text",out.toString());if(pendingSpeaker==index){val a=pendingAlternatives?:JSONArray();a.put(out.toString());m.put("alternatives",a)};history.put(m);persist()}
