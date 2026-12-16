@@ -25,6 +25,11 @@ class MainActivity : AppCompatActivity() {
     private lateinit var engine: InferenceEngine
     private lateinit var status: TextView
     private lateinit var transcript: TextView
+    private var lastChunks=0
+    private var lastSeconds=0.0
+    private var lastPromptChars=0
+    private var pendingAlternatives:JSONArray?=null
+    private var pendingSpeaker=-1
     private lateinit var scroll: ScrollView
     private lateinit var input: EditText
     private lateinit var controls: LinearLayout
@@ -346,10 +351,11 @@ class MainActivity : AppCompatActivity() {
     }
     private fun showChat(){
         val title=selected.joinToString(", "){cards.getJSONObject(it).optString("name")}
-        val p=resetPage("chat",title,false)
+        val p=resetPage("chat",title,false);p.setBackgroundColor(when(prefs.getInt("chatBg",0)){1->0xff142335.toInt();2->0xff101010.toInt();else->bg})
         val avatars=LinearLayout(this);selected.forEach{avatars.addView(avatarView(cards.getJSONObject(it),44))};p.addView(avatars)
         val actions=LinearLayout(this);button(actions,"Gruppo"){chooseGroup()};button(actions,"Memoria"){memoryDialog()};button(actions,"Modello"){models()};p.addView(actions)
-        transcript=textView("",16f).apply{setTextIsSelectable(true);setPadding(dp(8),dp(8),dp(8),dp(8))}
+        val more=LinearLayout(this);button(more,"Messaggi"){messageMenu()};button(more,"Identità"){personaLibrary()};button(more,"Statistiche"){performanceDialog()};p.addView(more)
+        transcript=textView("",prefs.getInt("chatFont",16).toFloat()).apply{setTextIsSelectable(true);setPadding(dp(8),dp(8),dp(8),dp(8))}
         scroll=ScrollView(this).apply{addView(transcript);setOnClickListener{input.clearFocus();(getSystemService(INPUT_METHOD_SERVICE) as android.view.inputmethod.InputMethodManager).hideSoftInputFromWindow(windowToken,0)}}
         p.addView(scroll,LinearLayout.LayoutParams(-1,0,1f))
         val row=LinearLayout(this);input=EditText(this).apply{hint="Scrivi un messaggio...";setTextColor(0xffcdd6f4.toInt());setHintTextColor(muted);maxLines=5;background=rounded(panel);setPadding(dp(12),dp(12),dp(12),dp(12))}
@@ -360,9 +366,42 @@ class MainActivity : AppCompatActivity() {
         render()
     }
     private fun regenerate(){
-        if(busy||!ready){toast("Modello non disponibile o occupato");return}
-        if(history.length()>0&&history.getJSONObject(history.length()-1).optString("name")!="You"){history.remove(history.length()-1);persist();render()}
-        generate(null)
+        if(busy||!ready||history.length()==0){toast("Modello non disponibile o occupato");return}
+        val m=history.getJSONObject(history.length()-1)
+        val speaker=m.optInt("speaker",(0 until cards.length()).firstOrNull{cards.getJSONObject(it).optString("name")==m.optString("name")}?:-1)
+        if(m.optString("role")=="user"||speaker !in 0 until cards.length()){toast("Seleziona una risposta IA");return}
+        val alts=m.optJSONArray("alternatives")?:JSONArray().put(m.optString("text"))
+        pendingAlternatives=JSONArray(alts.toString());pendingSpeaker=speaker
+        history.remove(history.length()-1);render()
+        perform{try{replyOnce(speaker)}catch(e:Throwable){history.put(m);persist();render();throw e}finally{pendingAlternatives=null;pendingSpeaker=-1}}
+    }
+    private fun messageMenu(){
+        if(busy||history.length()==0)return
+        val names=Array(history.length()){i->val m=history.getJSONObject(i);(i+1).toString()+". "+m.optString("name")+": "+m.optString("text").take(65)}
+        StudioSheet().setTitle("Scegli messaggio").setItems(names){_,i->
+            val m=history.getJSONObject(i)
+            val choices=arrayOf("Modifica","Fissa nella memoria","Crea ramo da qui","Risposte alternative","Elimina messaggio","Leggi ad alta voce")
+            StudioSheet().setTitle("Azioni messaggio").setItems(choices){_,action->when(action){
+                0->{val e=EditText(this).apply{minLines=4;setText(m.optString("text"))};StudioSheet().setTitle("Modifica messaggio").setView(e).setPositiveButton("Salva"){_,_->m.put("text",e.text.toString());persist();render()}.show()}
+                1->{val old=prefs.getString("memory","")?:"";prefs.edit().putString("memory",(old+"\n"+m.optString("name")+": "+m.optString("text")).trim()).apply();persist();toast("Ricordo fissato")}
+                2->{persist();val branch=JSONArray();for(j in 0..i)branch.put(JSONObject(history.getJSONObject(j).toString()));val title=sessions.optJSONObject(activeSession)?.optString("title")?:"Chat";activeSession=sessions.length();history=branch;sessions.put(JSONObject().put("title",title+" · Ramo"));persist();showChat()}
+                3->{val alts=m.optJSONArray("alternatives");if(alts==null||alts.length()<2)toast("Nessuna alternativa salvata")else StudioSheet().setTitle("Risposte alternative").setItems(Array(alts.length()){j->(j+1).toString()+". "+alts.optString(j).take(100)}){_,j->m.put("text",alts.optString(j));persist();render()}.show()}
+                4->StudioSheet().setTitle("Eliminare questo messaggio?").setPositiveButton("Elimina"){_,_->history.remove(i);persist();render()}.show()
+                5->speakText(m.optString("text"))
+            }}.show()
+        }.show()
+    }
+    private var speech:android.speech.tts.TextToSpeech?=null
+    private fun speakText(value:String){
+        val existing=speech
+        if(existing!=null){existing.speak(value,android.speech.tts.TextToSpeech.QUEUE_FLUSH,null,"studio");return}
+        speech=android.speech.tts.TextToSpeech(this){code->if(code==android.speech.tts.TextToSpeech.SUCCESS){speech?.language=java.util.Locale.getDefault();speech?.speak(value,android.speech.tts.TextToSpeech.QUEUE_FLUSH,null,"studio")}else toast("Sintesi vocale Android non disponibile")}
+    }
+    private fun performanceDialog(){
+        val am=getSystemService(ACTIVITY_SERVICE) as android.app.ActivityManager
+        val mi=android.app.ActivityManager.MemoryInfo().also{am.getMemoryInfo(it)}
+        val body="RAM disponibile: "+(mi.availMem/1048576)+" MiB / "+(mi.totalMem/1048576)+" MiB\nRAM processo (PSS): "+(android.os.Debug.getPss()/1024)+" MiB\nUltima generazione: "+String.format(java.util.Locale.ITALY,"%.2f",lastSeconds)+" s\nFrammenti ricevuti: "+lastChunks+"\nPrompt: "+lastPromptChars+" caratteri (token stimati: "+(lastPromptChars/4)+")\nLimite risposta: "+maxTokens+" token\nIl conteggio esatto del contesto non è esposto dal motore."
+        StudioSheet().setTitle("Prestazioni").setView(textView(body,15f)).show()
     }
     private fun toast(value:String){Toast.makeText(this,value,Toast.LENGTH_SHORT).show()}
     private fun showCharacters(){
@@ -374,7 +413,10 @@ class MainActivity : AppCompatActivity() {
     private fun showSettings(){
         val p=resetPage("settings","Impostazioni")
         heading(p,"Identità utente")
-        addCard(p,card(prefs.getString("userName","You")?:"You","Nome visualizzato e descrizione"){profileDialog()})
+        addCard(p,card(prefs.getString("userName","You")?:"You","Modifica identità attiva"){profileDialog()})
+        addCard(p,card("Libreria identità","Crea, seleziona e modifica profili"){personaLibrary()})
+        addCard(p,card("Aspetto chat","Dimensione testo e sfondo"){appearanceDialog()})
+        addCard(p,card("Prestazioni","RAM e ultima generazione"){performanceDialog()})
         heading(p,"Configurazione modello")
         addCard(p,card(model?.name?:"Nessun modello",if(ready)"● Disponibile" else "Importa un GGUF o caricalo"){models()})
         addCard(p,card("Hugging Face","Cerca e scarica i modelli"){searchModels()})
@@ -395,8 +437,26 @@ class MainActivity : AppCompatActivity() {
             callback(root.optJSONObject("data")?:root)
         }catch(e:Exception){showError(e)}
     }
-    private fun profileDialog(){
-        val draft=JSONObject(prefs.getString("userProfile","{}")?:"{}")
+    private fun personas()=JSONArray(prefs.getString("personas","[]")?:"[]")
+    private fun activatePersona(d:JSONObject){
+        prefs.edit().putString("userProfile",d.toString()).putString("userName",d.optString("name","You")).putString("userDescription",listOf("description","personality","appearance","costume","scenario").map{d.optString(it)}.filter{it.isNotBlank()}.joinToString("\n")).apply()
+    }
+    private fun personaLibrary(){
+        if(busy)return
+        val p=resetPage("personas","Identità",false);val all=personas()
+        addCard(p,card("＋ Nuova identità"){profileDialog(true)})
+        addCard(p,card("Modifica identità attiva",prefs.getString("userName","You")?:"You"){profileDialog()})
+        for(i in 0 until all.length()){val d=all.getJSONObject(i);addCard(p,card(d.optString("name"),d.optString("description").take(100)){StudioSheet().setTitle(d.optString("name")).setItems(arrayOf("Usa identità","Modifica","Elimina")){_,j->when(j){0->{activatePersona(d);if(activeSession>=0)showChat()else showSettings()};1->{activatePersona(d);profileDialog()};2->{all.remove(i);prefs.edit().putString("personas",all.toString()).apply();personaLibrary()}}}.show()})}
+        addCard(p,card("Torna alle impostazioni"){showSettings()})
+    }
+    private fun appearanceDialog(){
+        val box=column();val size=SeekBar(this).apply{max=12;progress=prefs.getInt("chatFont",16)-12};box.addView(textView("Dimensione testo: 12–24"));box.addView(size)
+        val colors=arrayOf("Grafite","Blu notte","Nero")
+        val picker=Spinner(this).apply{adapter=ArrayAdapter(this@MainActivity,android.R.layout.simple_spinner_dropdown_item,colors);setSelection(prefs.getInt("chatBg",0).coerceIn(0,2))};box.addView(picker)
+        StudioSheet().setTitle("Aspetto chat").setView(box).setPositiveButton("Salva"){_,_->prefs.edit().putInt("chatFont",size.progress+12).putInt("chatBg",picker.selectedItemPosition).apply()}.show()
+    }
+    private fun profileDialog(fresh:Boolean=false){
+        val draft=if(fresh)JSONObject().put("name","").put("description","") else JSONObject(prefs.getString("userProfile","{}")?:"{}")
         if(!draft.has("name"))draft.put("name",prefs.getString("userName","You"))
         if(!draft.has("description"))draft.put("description",prefs.getString("userDescription",""))
         val p=resetPage("profile","Identità utente",false)
@@ -420,13 +480,13 @@ class MainActivity : AppCompatActivity() {
         fun watch(e:EditText,fn:()->Unit){e.addTextChangedListener(object:android.text.TextWatcher{override fun beforeTextChanged(s:CharSequence?,start:Int,count:Int,after:Int){};override fun onTextChanged(s:CharSequence?,start:Int,before:Int,count:Int){fn()};override fun afterTextChanged(s:android.text.Editable?){}})}
         fields.values.forEach{watch(it){sync()}};sync()
         watch(json){if(!syncing)try{val root=JSONObject(json.text.toString());applyData(root.optJSONObject("data")?:root)}catch(_:Exception){valid=false;validation.text="JSON non valido"}}
-        button(p,"Importa file JSON"){jsonReceiver={data->if(screen=="profile"){applyData(data);sync()}};pickProfileJson.launch(arrayOf("*/*"))}
+        val importRow=LinearLayout(this);button(importRow,"Importa file JSON"){jsonReceiver={data->if(screen=="profile"){applyData(data);sync()}};pickProfileJson.launch(arrayOf("*/*"))};addCard(p,importRow)
         addCard(p,json);p.addView(validation)
         val actions=LinearLayout(this);button(actions,"Annulla"){showSettings()};button(actions,"Salva"){
             if(!valid){toast("Correggi il JSON");return@button}
             if(fields["name"]!!.text.toString().isBlank()){toast("Inserisci un nome");return@button}
             fields.forEach{(k,v)->draft.put(k,v.text.toString())}
-            prefs.edit().putString("userProfile",draft.toString()).putString("userName",draft.optString("name")).putString("userDescription",listOf("description","personality","appearance","costume","scenario").map{draft.optString(it)}.filter{it.isNotBlank()}.joinToString("\n")).apply();showSettings()
+            val all=personas();val id=draft.optString("id").ifBlank{java.util.UUID.randomUUID().toString()};draft.put("id",id);val at=(0 until all.length()).firstOrNull{all.getJSONObject(it).optString("id")==id};if(at==null)all.put(draft)else all.put(at,draft);prefs.edit().putString("personas",all.toString()).apply();activatePersona(draft);showSettings()
         };shell.addView(actions)
     }
     private fun books()=JSONArray(prefs.getString("lorebooks","[]"))
@@ -619,7 +679,7 @@ class MainActivity : AppCompatActivity() {
                 finally{syncing=false}
             }
         }
-        button(sections[2],"Importa file JSON"){jsonReceiver={data->if(screen=="editor"){json.setText(data.toString(2));portrait.setImageBitmap(decodeAvatar(old.optString("avatar_data")))}};pickProfileJson.launch(arrayOf("*/*"))}
+        val importRow=LinearLayout(this);button(importRow,"Importa file JSON"){jsonReceiver={data->if(screen=="editor"){json.setText(data.toString(2));portrait.setImageBitmap(decodeAvatar(old.optString("avatar_data")))}};pickProfileJson.launch(arrayOf("*/*"))};addCard(sections[2],importRow)
         sections[2].addView(json);sections[2].addView(validation)
         val tabButtons=mutableListOf<Button>()
         fun selectTab(i:Int){
@@ -654,7 +714,7 @@ class MainActivity : AppCompatActivity() {
     }
     private fun generate(user:String?){
         if(!ready||busy){toast("Carica un modello o attendi l’operazione in corso");return}
-        if(user!=null){history.put(JSONObject().put("name",prefs.getString("userName","You")?:"You").put("text",user));persist();render()}
+        if(user!=null){history.put(JSONObject().put("role","user").put("name",prefs.getString("userName","You")?:"You").put("text",user));persist();render()}
         val chosen=when(mode){
             0->selected.firstOrNull{user?.contains(cards.getJSONObject(it).optString("name"),true)==true}?:selected[cursor++ % selected.size]
             2->selected.random()
@@ -680,12 +740,13 @@ class MainActivity : AppCompatActivity() {
             val relevant=mutableListOf<String>()
             if(lore!=null)for(i in 0 until lore.length()){val e=lore.optJSONObject(i)?:continue;val keys=e.optJSONArray("keys")?:JSONArray();if(e.optBoolean("enabled",true)&&(e.optBoolean("constant")||(0 until keys.length()).any{recent.contains(keys.optString(it),true)}))relevant.add(e.optString("content"))}
             val prompt="Roleplay only as "+name+". Do not speak for other participants.\n"+card.optString("description").take(3500)+"\n"+(card.optString("personality")+"\\nCostume: "+card.optString("costume")+"\\nRules: "+card.optString("rulebook")).take(1600)+"\n"+card.optString("scenario").take(1000)+"\n"+relevant.joinToString("\n").take(1200)+"\nMemory: "+(prefs.getString("memory","")?:"").take(800)+"\nUser profile: "+(prefs.getString("userName","You")?:"You")+" "+(prefs.getString("userDescription","")?:"").take(600)+"\nExample dialogue: "+card.optString("mes_example").take(1200)+"\nConversation:\n"+recent+"\nRespond as "+name+"."
-            val out=StringBuilder()
+            val out=StringBuilder();val started=android.os.SystemClock.elapsedRealtime();lastChunks=0;lastPromptChars=prompt.length+card.optString("post_history_instructions").length
             check(model!=null){"No model loaded"}
             engine.setSystemPrompt(card.optString("system_prompt").ifBlank{"You are a roleplay engine. Follow the selected character definition and respond only as that character."})
-            engine.sendUserPrompt(prompt+"\n"+card.optString("post_history_instructions"),maxTokens).collect{token->out.append(token);render(name+": "+out)}
+            engine.sendUserPrompt(prompt+"\n"+card.optString("post_history_instructions"),maxTokens).collect{token->out.append(token);lastChunks++;render(name+": "+out)}
             if(out.isBlank()) error("Model returned no tokens. Reload the model and try a shorter character definition.")
-            if(out.isNotBlank()){history.put(JSONObject().put("name",name).put("text",out.toString()));persist()}
+            lastSeconds=(android.os.SystemClock.elapsedRealtime()-started)/1000.0
+            if(out.isNotBlank()){val m=JSONObject().put("role","assistant").put("speaker",index).put("name",name).put("text",out.toString());if(pendingSpeaker==index){val a=pendingAlternatives?:JSONArray();a.put(out.toString());m.put("alternatives",a)};history.put(m);persist()}
             render();setStatus("Ready • "+model?.name)
         }
     }
@@ -807,5 +868,5 @@ class MainActivity : AppCompatActivity() {
         scroll.post{scroll.fullScroll(View.FOCUS_DOWN)}
     }
     private fun persist(){if(activeSession in 0 until sessions.length()){sessions.getJSONObject(activeSession).put("history",history).put("selected",JSONArray(selected)).put("memory",prefs.getString("memory",""))};prefs.edit().putString("cards",cards.toString()).putString("history",history.toString()).putString("selected",JSONArray(selected).toString()).putString("sessions",sessions.toString()).putInt("activeSession",activeSession).putInt("mode",mode).apply()}
-    override fun onDestroy(){job?.cancel();if(isFinishing && ::engine.isInitialized)engine.destroy();super.onDestroy()}
+    override fun onDestroy(){speech?.shutdown();job?.cancel();if(isFinishing && ::engine.isInitialized)engine.destroy();super.onDestroy()}
 }
