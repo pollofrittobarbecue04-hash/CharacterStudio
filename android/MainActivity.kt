@@ -687,10 +687,10 @@ class MainActivity : AppCompatActivity() {
         val mem=android.app.ActivityManager.MemoryInfo().also{am.getMemoryInfo(it)}
         val storage=android.os.StatFs(modelDir().absolutePath).availableBytes
         val cores=Runtime.getRuntime().availableProcessors()
-        val budget=minOf(mem.availMem*0.68,mem.totalMem*0.55)-384.0*1024*1024
+        val budget=(minOf(mem.availMem*0.60,mem.totalMem*0.48)-512.0*1024*1024).coerceAtLeast(0.0)
         fun gb(n:Long)=String.format(java.util.Locale.ITALY,"%.2f GB",n/1e9)
         val chip=if(android.os.Build.VERSION.SDK_INT>=31)android.os.Build.SOC_MODEL else android.os.Build.HARDWARE
-        addCard(p,card("Analisi del dispositivo",chip+" · "+cores+" core disponibili\nRAM libera: "+gb(mem.availMem)+" / "+gb(mem.totalMem)+"\nSpazio libero: "+gb(storage)+"\nStima prudenziale, non un benchmark"){toast("La memoria necessaria dipende anche dal contesto e dal motore di inferenza")})
+        addCard(p,card("Analisi del dispositivo",chip+" · "+cores+" core disponibili\nRAM libera: "+gb(mem.availMem)+" / "+gb(mem.totalMem)+"\nSpazio libero: "+gb(storage)+"\nMargine di sicurezza RAM · stima, non benchmark"){toast("La memoria necessaria dipende anche dal contesto e dal motore di inferenza")})
         val loading=textView("Caricamento dei file…",14f,muted);p.addView(loading)
         lifecycleScope.launch{
             try{
@@ -702,7 +702,8 @@ class MainActivity : AppCompatActivity() {
                 fun quant(name:String)=Regex("(?i)(IQ[1-4]_[A-Z0-9_]+|Q[2-8](?:_[A-Z0-9]+)*|BF16|F16|F32)(?=\\.gguf$)").find(name)?.value?.uppercase(java.util.Locale.ROOT)?:""
                 fun score(q:String):Int=when(q){"Q4_K_M"->100;"Q5_K_M"->if(cores>=6)105 else 85;"Q4_K_S"->95;"Q4_0"->90;"Q5_0","Q5_K_S"->88;"Q6_K"->80;"Q3_K_M"->75;"Q3_K_S","Q3_K_L"->72;"Q8_0"->65;"Q2_K"->50;else->0}
                 fun fits(item:JSONObject):Boolean{val bytes=item.optLong("size",0);return bytes>0&&bytes*1.25<=budget&&bytes+200000000L<storage}
-                val recommended=files.filter{fits(it)&&score(quant(it.optString("rfilename")))>0}.maxByOrNull{score(quant(it.optString("rfilename")))}
+                val compatible=files.filter{fits(it)&&score(quant(it.optString("rfilename")))>0}.sortedBy{it.optLong("size")}
+                val recommended=if(compatible.size>=2){compatible.dropLast(1).maxByOrNull{score(quant(it.optString("rfilename")))}}else compatible.firstOrNull()?.takeIf{it.optLong("size")*1.25<=budget*0.8}
                 if(recommended==null)addCard(p,textView("Nessuna quantizzazione consigliabile con la memoria attualmente disponibile o con i dati noti.",14f,muted))
                 for(item in files){
                     val name=item.optString("rfilename");val size=item.optLong("size",0);val q=quant(name)
