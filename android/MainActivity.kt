@@ -713,10 +713,10 @@ class MainActivity : AppCompatActivity() {
                     val percent=usage(item)
                     val best=item===recommended
                     val diskOk=size>0&&size+200000000L<storage
-                    val symbol=when{size<=0->"?";!diskOk->"↓";!percent.isFinite()->"↓";best->"✓";recommended!=null&&size<recommended.optLong("size")->"↑";recommended!=null&&size>recommended.optLong("size")->"↓";percent<55->"↑";percent>65->"↓";else->"•"}
-                    val tint=when(symbol){"✓"->0xffa6e3a1.toInt();"↑"->accent;"↓"->if(!diskOk||!percent.isFinite()||percent>=86)0xfff38ba8.toInt() else 0xfffab387.toInt();else->muted}
+                    val symbol=when{size<=0->"?";!diskOk->"↑";!percent.isFinite()->"↑";best->"✓";recommended!=null&&size<recommended.optLong("size")->"↓";recommended!=null&&size>recommended.optLong("size")->"↑";percent<55->"↓";percent>65->"↑";else->"•"}
+                    val tint=when{symbol=="✓"->0xffa6e3a1.toInt();!diskOk||!percent.isFinite()->0xfffab387.toInt();percent>100->0xfff38ba8.toInt();symbol=="↑"->0xfffab387.toInt();symbol=="↓"->accent;else->muted}
                     val pct=if(percent.isFinite())String.format(java.util.Locale.ITALY,"%.0f%%",percent)else "—"
-                    val hint=when{size<=0->"Dimensione ignota";!diskOk->"Spazio insufficiente";best->if(percent<55)"Consigliato · alternativa più leggera" else "Consigliato · consumo ideale";!percent.isFinite()||percent>=86->"Consumo eccessivo";symbol=="↑"->"Puoi salire di qualità";symbol=="↓"->"Preferibile una versione più leggera";else->"Alternativa"}
+                    val hint=when{size<=0->"Dimensione ignota";!diskOk->"Spazio insufficiente";best->if(percent<55)"Consigliato · alternativa più leggera" else "Consigliato · consumo ideale";!percent.isFinite()->"Budget RAM insufficiente";percent>100->"Supera il budget RAM sicuro";symbol=="↓"->"Puoi salire di qualità";symbol=="↑"->"Preferibile una versione più leggera";else->"Alternativa"}
                     val tile=LinearLayout(this@MainActivity).apply{
                         gravity=Gravity.CENTER_VERTICAL;setPadding(dp(14),dp(14),dp(14),dp(14))
                         background=rounded(if(best)0xff294c63.toInt() else panel,20).apply{if(best)setStroke(dp(2),tint)}
