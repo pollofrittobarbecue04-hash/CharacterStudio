@@ -186,21 +186,45 @@ class MainActivity : AppCompatActivity() {
     }
     private var avatarReceiver:((String)->Unit)?=null
     private val pickAvatar=registerForActivityResult(ActivityResultContracts.OpenDocument()){uri->
-        if(uri!=null)try{
-            val bitmap=android.graphics.ImageDecoder.decodeBitmap(android.graphics.ImageDecoder.createSource(contentResolver,uri)){decoder,info,_->
-                val w=info.size.width;val h=info.size.height;val scale=minOf(1f,512f/maxOf(w,h))
-                decoder.setTargetSize(maxOf(1,(w*scale).toInt()),maxOf(1,(h*scale).toInt()))
-            }
-            val buffer=java.io.ByteArrayOutputStream()
-            bitmap.compress(android.graphics.Bitmap.CompressFormat.JPEG,85,buffer)
-            avatarReceiver?.invoke(android.util.Base64.encodeToString(buffer.toByteArray(),android.util.Base64.NO_WRAP))
-        }catch(e:Exception){showError(e)}
+        val receiver=avatarReceiver
         avatarReceiver=null
+        if(uri!=null && receiver!=null)lifecycleScope.launch{
+            try{
+                val data=withContext(Dispatchers.IO){
+                    val bitmap=android.graphics.ImageDecoder.decodeBitmap(android.graphics.ImageDecoder.createSource(contentResolver,uri)){decoder,info,_->
+                        decoder.allocator=android.graphics.ImageDecoder.ALLOCATOR_SOFTWARE
+                        val w=info.size.width;val h=info.size.height
+                        require(w>0 && h>0){"Immagine non valida"}
+                        val scale=minOf(1f,384f/maxOf(w,h))
+                        decoder.setTargetSize(maxOf(1,(w*scale).toInt()),maxOf(1,(h*scale).toInt()))
+                    }
+                    try{
+                        val buffer=java.io.ByteArrayOutputStream()
+                        check(bitmap.compress(android.graphics.Bitmap.CompressFormat.JPEG,80,buffer)){"Compressione immagine non riuscita"}
+                        android.util.Base64.encodeToString(buffer.toByteArray(),android.util.Base64.NO_WRAP)
+                    }finally{bitmap.recycle()}
+                }
+                if(screen=="editor")receiver(data)
+            }catch(e:CancellationException){throw e}catch(e:Exception){toast("Immagine non importata: "+(e.message?:"formato non supportato"))}catch(e:OutOfMemoryError){toast("Memoria insufficiente per questa immagine")}
+        }
+    }
+    private fun decodeAvatar(data:String):android.graphics.Bitmap?{
+        if(data.isBlank()||data.length>2000000)return null
+        return try{
+            val raw=android.util.Base64.decode(data,android.util.Base64.DEFAULT)
+            val bounds=android.graphics.BitmapFactory.Options().apply{inJustDecodeBounds=true}
+            android.graphics.BitmapFactory.decodeByteArray(raw,0,raw.size,bounds)
+            if(bounds.outWidth<=0||bounds.outHeight<=0)return null
+            var sample=1
+            while(maxOf(bounds.outWidth,bounds.outHeight)/sample>512)sample*=2
+            val options=android.graphics.BitmapFactory.Options().apply{inSampleSize=sample}
+            android.graphics.BitmapFactory.decodeByteArray(raw,0,raw.size,options)
+        }catch(_:Exception){null}catch(_:OutOfMemoryError){null}
     }
     private fun avatarView(c:JSONObject,size:Int=56)=ImageView(this).apply{
         background=rounded(0xff294c63.toInt(),16);clipToOutline=true;scaleType=ImageView.ScaleType.CENTER_CROP
         layoutParams=LinearLayout.LayoutParams(dp(size),dp(size))
-        try{val raw=android.util.Base64.decode(c.optString("avatar_data"),android.util.Base64.DEFAULT);setImageBitmap(android.graphics.BitmapFactory.decodeByteArray(raw,0,raw.size))}catch(_:Exception){}
+        setImageBitmap(decodeAvatar(c.optString("avatar_data")))
         contentDescription="Immagine di "+c.optString("name")
     }
     private fun dp(n:Int)=(n*resources.displayMetrics.density).toInt()
@@ -473,7 +497,7 @@ class MainActivity : AppCompatActivity() {
         val portrait=avatarView(old,112)
         sections[0].addView(portrait)
         val imageActions=LinearLayout(this)
-        button(imageActions,"Scegli immagine"){avatarReceiver={data->old.put("avatar_data",data);val raw=android.util.Base64.decode(data,android.util.Base64.DEFAULT);portrait.setImageBitmap(android.graphics.BitmapFactory.decodeByteArray(raw,0,raw.size))};pickAvatar.launch(arrayOf("image/*"))}
+        button(imageActions,"Scegli immagine"){avatarReceiver={data->old.put("avatar_data",data);portrait.setImageBitmap(decodeAvatar(data));toast("Immagine selezionata: salva il personaggio")};pickAvatar.launch(arrayOf("image/*"))}
         button(imageActions,"Rimuovi"){old.remove("avatar_data");portrait.setImageDrawable(null)}
         sections[0].addView(imageActions)
         field(sections[0],"name","Nome","Nome del personaggio")
@@ -505,7 +529,7 @@ class MainActivity : AppCompatActivity() {
             if(syncing)return
             syncing=true
             fields.forEach{(key,value)->old.put(key,value.text.toString())}
-            json.setText(old.toString(2));validation.text="JSON valido"
+            val editable=JSONObject();old.keys().forEach{key->if(key!="avatar_data")editable.put(key,old.get(key))};json.setText(editable.toString(2));validation.text="JSON valido"
             syncing=false
         }
         fun watch(v:EditText,action:()->Unit){v.addTextChangedListener(object:android.text.TextWatcher{
@@ -521,7 +545,7 @@ class MainActivity : AppCompatActivity() {
                     val root=JSONObject(json.text.toString());val data=root.optJSONObject("data")?:root
                     syncing=true
                     val keys=old.keys().asSequence().toList();keys.forEach{if(it!="avatar_data")old.remove(it)}
-                    data.keys().forEach{key->old.put(key,data.get(key))}
+                    data.keys().forEach{key->if(key!="avatar_data")old.put(key,data.get(key))}
                     fields.forEach{(key,value)->value.setText(old.optString(key))}
                     refreshBook()
                     validation.text="JSON valido · campi aggiornati"
