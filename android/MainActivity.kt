@@ -702,16 +702,33 @@ class MainActivity : AppCompatActivity() {
                 fun quant(name:String)=Regex("(?i)(IQ[1-4]_[A-Z0-9_]+|Q[2-8](?:_[A-Z0-9]+)*|BF16|F16|F32)(?=\\.gguf$)").find(name)?.value?.uppercase(java.util.Locale.ROOT)?:""
                 fun score(q:String):Int=when(q){"Q4_K_M"->100;"Q5_K_M"->if(cores>=6)105 else 85;"Q4_K_S"->95;"Q4_0"->90;"Q5_0","Q5_K_S"->88;"Q6_K"->80;"Q3_K_M"->75;"Q3_K_S","Q3_K_L"->72;"Q8_0"->65;"Q2_K"->50;else->0}
                 fun fits(item:JSONObject):Boolean{val bytes=item.optLong("size",0);return bytes>0&&bytes*1.25<=budget&&bytes+200000000L<storage}
-                val compatible=files.filter{fits(it)&&score(quant(it.optString("rfilename")))>0}.sortedBy{it.optLong("size")}
-                val recommended=if(compatible.size>=2){compatible.dropLast(1).maxByOrNull{score(quant(it.optString("rfilename")))}}else compatible.firstOrNull()?.takeIf{it.optLong("size")*1.25<=budget*0.8}
-                if(recommended==null)addCard(p,textView("Nessuna quantizzazione consigliabile con la memoria attualmente disponibile o con i dati noti.",14f,muted))
+                fun usage(item:JSONObject):Double=if(budget>0&&item.optLong("size",0)>0)item.optLong("size")*1.25/budget*100 else Double.NaN
+                val compatible=files.filter{fits(it)&&score(quant(it.optString("rfilename")))>0}
+                val ideal=compatible.filter{usage(it) in 55.0..65.0}
+                val recommended=ideal.minByOrNull{kotlin.math.abs(usage(it)-60.0)}?:compatible.filter{usage(it)<55.0}.maxByOrNull{usage(it)}
+                if(recommended==null)addCard(p,textView("Nessuna quantizzazione consigliabile entro il margine di sicurezza.",14f,muted))
                 for(item in files){
                     val name=item.optString("rfilename");val size=item.optLong("size",0);val q=quant(name)
                     val quality=when{q.startsWith("Q2")||q.startsWith("IQ2")->"Qualità ridotta";q.startsWith("Q3")||q.startsWith("IQ3")->"Qualità discreta";q.startsWith("Q4")||q.startsWith("IQ4")->"Buon equilibrio";q.startsWith("Q5")->"Qualità superiore";q.startsWith("Q6")||q.startsWith("Q8")||q=="F16"||q=="BF16"->"Alta qualità, più memoria";else->"Prestazioni non stimate"}
-                    val fit=when{size<=0->"Dimensione ignota";size+200000000L>=storage->"Spazio insufficiente";fits(item)->"RAM stimata compatibile";else->"Rischio memoria elevato"}
+                    val percent=usage(item)
                     val best=item===recommended
-                    val label=if(best)"★ Consigliato per questo dispositivo\n"+name else name
-                    addCard(p,card(label,(if(size>0)gb(size)+" · " else "")+quality+"\n"+fit){if(size>0&&size+200000000L>=storage)toast("Spazio libero insufficiente")else downloadDialog("https://huggingface.co/"+id+"/resolve/main/"+name)}.apply{if(best)background=rounded(0xff294c63.toInt(),20).apply{setStroke(dp(2),accent)}})
+                    val diskOk=size>0&&size+200000000L<storage
+                    val symbol=when{size<=0->"?";!diskOk->"↓";!percent.isFinite()->"↓";best->"✓";recommended!=null&&size<recommended.optLong("size")->"↑";recommended!=null&&size>recommended.optLong("size")->"↓";percent<55->"↑";percent>65->"↓";else->"•"}
+                    val tint=when(symbol){"✓"->0xffa6e3a1.toInt();"↑"->accent;"↓"->if(!diskOk||!percent.isFinite()||percent>=86)0xfff38ba8.toInt() else 0xfffab387.toInt();else->muted}
+                    val pct=if(percent.isFinite())String.format(java.util.Locale.ITALY,"%.0f%%",percent)else "—"
+                    val hint=when{size<=0->"Dimensione ignota";!diskOk->"Spazio insufficiente";best->if(percent<55)"Consigliato · alternativa più leggera" else "Consigliato · consumo ideale";!percent.isFinite()||percent>=86->"Consumo eccessivo";symbol=="↑"->"Puoi salire di qualità";symbol=="↓"->"Preferibile una versione più leggera";else->"Alternativa"}
+                    val tile=LinearLayout(this@MainActivity).apply{
+                        gravity=Gravity.CENTER_VERTICAL;setPadding(dp(14),dp(14),dp(14),dp(14))
+                        background=rounded(if(best)0xff294c63.toInt() else panel,20).apply{if(best)setStroke(dp(2),tint)}
+                        val details=column()
+                        details.addView(textView(name,15f,accent).apply{setTypeface(null,1)})
+                        details.addView(textView((if(size>0)gb(size)+" · " else "")+quality,12f,muted))
+                        details.addView(textView(hint,12f,tint))
+                        addView(details,LinearLayout.LayoutParams(0,-2,1f))
+                        addView(textView(symbol+" "+pct,19f,tint).apply{setTypeface(null,1);setPadding(dp(10),0,0,0)},LinearLayout.LayoutParams(-2,-2))
+                        setOnClickListener{if(size>0&&!diskOk)toast("Spazio libero insufficiente")else downloadDialog("https://huggingface.co/"+id+"/resolve/main/"+name)}
+                    }
+                    addCard(p,tile)
                 }
                 if(files.isEmpty())p.addView(textView("Nessun GGUF disponibile",14f,muted))
             }catch(e:Exception){loading.text="Errore: "+e.message;if(loading.parent==null)p.addView(loading)}
