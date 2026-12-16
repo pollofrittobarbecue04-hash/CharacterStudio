@@ -314,14 +314,30 @@ class MainActivity : AppCompatActivity() {
         heading(p,"Il tuo spazio")
         pair(tile("♧","Chat di gruppo","Più personaggi",accent){newSession(true)},tile("◇","Personaggi",cards.length().toString()+" nella raccolta",0xffcba6f7.toInt()){showCharacters()})
         pair(tile("▤","Grimorio","Contesto e mondi",0xffa6e3a1.toInt()){loreDialog()},tile("⬡","Modelli GGUF",if(ready)"Modello attivo" else "Inferenza locale",0xfffab387.toInt()){models()})
-        heading(p,"Conversazioni recenti")
+        heading(p,"Recent conversations")
+        p.addView(textView("Hold a conversation to manage it.",12f,muted))
         if(sessions.length()==0 && history.length()==0)addCard(p,card("Ancora nessuna storia","Inizia una sessione per ritrovarla qui."){newSession(false)})
         if(sessions.length()==0 && history.length()>0)addCard(p,card("Riprendi conversazione",history.length().toString()+" messaggi"){showChat()})
         for(i in sessions.length()-1 downTo 0){
             val item=sessions.optJSONObject(i)?:continue
             val h=item.optJSONArray("history")?:JSONArray()
-            addCard(p,card(item.optString("title","Chat"),h.length().toString()+" messaggi"){openSession(i)})
+            addCard(p,card(item.optString("title","Chat"),h.length().toString()+" messages"){openSession(i)}.apply{setOnLongClickListener{if(!busy)sessionOptions(i);true}})
         }
+    }
+    private fun sessionOptions(i:Int){
+        if(busy||i !in 0 until sessions.length())return
+        val item=sessions.getJSONObject(i)
+        StudioSheet().setTitle(item.optString("title","Conversation")).setItems(arrayOf("Rename","Duplicate","Export JSON","Delete")){_,choice->when(choice){
+            0->{val e=EditText(this).apply{setText(item.optString("title"))};StudioSheet().setTitle("Rename conversation").setView(e).setPositiveButton("Save"){_,_->if(e.text.isNotBlank()){item.put("title",e.text.toString());persist();showHome()}}.show()}
+            1->{persist();sessions.put(JSONObject(item.toString()).put("title",item.optString("title")+" · Copy"));persist();showHome()}
+            2->{persist();exportPayload=JSONObject(item.toString());exportJson.launch("conversation.json")}
+            3->StudioSheet().setTitle("Delete this conversation?").setPositiveButton("Delete"){_,_->if(activeSession==i){activeSession=-1;history=JSONArray();prefs.edit().remove("memory").apply()}else if(activeSession>i)activeSession--;sessions.remove(i);persist();showHome()}.show()
+        }}.show()
+    }
+    private var exportPayload:JSONObject?=null
+    private val exportJson=registerForActivityResult(ActivityResultContracts.CreateDocument("application/json")){uri->
+        val payload=exportPayload;exportPayload=null
+        if(uri!=null&&payload!=null)try{contentResolver.openOutputStream(uri)!!.bufferedWriter().use{it.write(payload.toString(2))};toast("JSON exported")}catch(e:Exception){showError(e)}
     }
     private fun newSession(group:Boolean){
         if(busy){toast("Operazione in corso");return}
@@ -512,10 +528,10 @@ class MainActivity : AppCompatActivity() {
         }.setNegativeButton("Annulla",null).show()
     }
     private val exportBackup=registerForActivityResult(ActivityResultContracts.CreateDocument("application/json")){uri->
-        if(uri!=null)try{persist();val data=JSONObject().put("cards",cards).put("sessions",sessions).put("history",history).put("selected",JSONArray(selected)).put("activeSession",activeSession).put("memory",prefs.getString("memory",""));contentResolver.openOutputStream(uri)!!.bufferedWriter().use{it.write(data.toString())};toast("Backup salvato")}catch(e:Exception){showError(e)}
+        if(uri!=null)try{persist();val data=JSONObject().put("cards",cards).put("sessions",sessions).put("history",history).put("selected",JSONArray(selected)).put("activeSession",activeSession).put("memory",prefs.getString("memory","")).put("personas",personas()).put("userProfile",JSONObject(prefs.getString("userProfile","{}")?:"{}")).put("lorebooks",books());contentResolver.openOutputStream(uri)!!.bufferedWriter().use{it.write(data.toString())};toast("Backup salvato")}catch(e:Exception){showError(e)}
     }
     private val importBackup=registerForActivityResult(ActivityResultContracts.OpenDocument()){uri->
-        if(uri!=null)try{val d=JSONObject(contentResolver.openInputStream(uri)!!.bufferedReader().use{it.readText()});val restored=d.getJSONArray("cards");require(restored.length()>0);cards=restored;sessions=d.optJSONArray("sessions")?:JSONArray();history=d.optJSONArray("history")?:JSONArray();val ids=d.optJSONArray("selected")?:JSONArray().put(0);selected=(0 until ids.length()).map{ids.getInt(it)}.filter{it in 0 until cards.length()}.toMutableList();if(selected.isEmpty())selected.add(0);activeSession=d.optInt("activeSession",-1);prefs.edit().putString("memory",d.optString("memory")).apply();persist();showHome();toast("Backup ripristinato")}catch(e:Exception){showError(e)}
+        if(uri!=null)try{val d=JSONObject(contentResolver.openInputStream(uri)!!.bufferedReader().use{it.readText()});val restored=d.getJSONArray("cards");require(restored.length()>0);cards=restored;sessions=d.optJSONArray("sessions")?:JSONArray();history=d.optJSONArray("history")?:JSONArray();val ids=d.optJSONArray("selected")?:JSONArray().put(0);selected=(0 until ids.length()).map{ids.getInt(it)}.filter{it in 0 until cards.length()}.toMutableList();if(selected.isEmpty())selected.add(0);activeSession=d.optInt("activeSession",-1);prefs.edit().putString("memory",d.optString("memory")).apply();d.optJSONArray("personas")?.let{prefs.edit().putString("personas",it.toString()).apply()};d.optJSONArray("lorebooks")?.let{prefs.edit().putString("lorebooks",it.toString()).apply()};d.optJSONObject("userProfile")?.let{activatePersona(it)};persist();showHome();toast("Backup restored")}catch(e:Exception){showError(e)}
     }
     private fun backupDialog(){
         StudioSheet().setTitle("Backup").setItems(arrayOf("Esporta backup JSON","Ripristina backup (sostituisce i dati)")){_,i->if(i==0)exportBackup.launch("CharacterStudio-backup.json")else importBackup.launch(arrayOf("*/*"))}.show()
@@ -693,6 +709,7 @@ class MainActivity : AppCompatActivity() {
             tabButtons.add(v);tabs.addView(v,LinearLayout.LayoutParams(0,dp(52),1f))
         }
         selectTab(0)
+        val exports=LinearLayout(this);button(exports,"Export JSON"){if(validation.text.toString().contains("non valido"))toast("Fix the JSON first")else{fields.forEach{(key,value)->old.put(key,value.text.toString())};exportPayload=JSONObject().put("spec","chara_card_v2").put("spec_version","2.0").put("data",JSONObject(old.toString()));exportJson.launch("character.json")}};addCard(sections[2],exports)
         val actions=LinearLayout(this);button(actions,"Annulla"){showCharacters()}
         actions.addView(Button(this).apply{
             text=if(index<0)"Crea" else "Salva";isAllCaps=false;setTextColor(bg);backgroundTintList=ColorStateList.valueOf(accent)
