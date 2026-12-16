@@ -365,6 +365,40 @@ class MainActivity : AppCompatActivity() {
         prefs.edit().putString("memory",c.optString("memory")).apply()
         persist();showChat()
     }
+    private val dionaeaNames=arrayOf("Chatting","Romance","Adult")
+    private val dionaeaIcons=arrayOf("▤","♡","♨")
+    private val dionaeaColors=intArrayOf(0xff89dceb.toInt(),0xfff5a9c5.toInt(),0xffcba6f7.toInt())
+    private var modeDownload=-1
+    private var dionaeaButton:TextView?=null
+    private fun assignedMode(i:Int):File?{
+        val n=prefs.getString("dionaeaModel"+i,"")?:""
+        return if(n.isBlank())null else File(modelDir(),File(n).name).takeIf{it.isFile}
+    }
+    private fun activeDionaea():Int=(0..2).firstOrNull{assignedMode(it)==model&&model!=null&&ready}?:prefs.getInt("dionaeaActive",0).coerceIn(0,2)
+    private fun refreshDionaea(){val i=activeDionaea();dionaeaButton?.apply{text=dionaeaIcons[i];setTextColor(dionaeaColors[i]);contentDescription="Model mode: "+dionaeaNames[i]}}
+    private fun assignDionaea(i:Int,file:File){prefs.edit().putString("dionaeaModel"+i,file.name).putInt("dionaeaActive",i).apply();refreshDionaea()}
+    private fun chooseDionaea(anchor:View){
+        if(busy){toast("Operation in progress");return}
+        if(ready&&model!=null&&assignedMode(0)==null&&assignedMode(1)!=model&&assignedMode(2)!=model)assignDionaea(0,model!!)
+        val menu=column().apply{background=rounded(panel,18);setPadding(dp(8),dp(8),dp(8),dp(8))}
+        val popup=PopupWindow(menu,dp(188),-2,true).apply{isOutsideTouchable=true;elevation=dp(12).toFloat();setBackgroundDrawable(android.graphics.drawable.ColorDrawable(android.graphics.Color.TRANSPARENT))}
+        for(i in 0..2){
+            val file=assignedMode(i)
+            val label=(if(file==null)"🔒 " else dionaeaIcons[i]+" ")+dionaeaNames[i]+if(file!=null&&ready&&file==model)"  ✓" else ""
+            val item=textView(label,16f,if(file==null)muted else dionaeaColors[i]).apply{setPadding(dp(12),dp(12),dp(12),dp(12));setOnClickListener{popup.dismiss();if(file==null)configureDionaea(i)else if(file!=model||!ready)perform{activate(file);assignDionaea(i,file)}else assignDionaea(i,file)};setOnLongClickListener{popup.dismiss();configureDionaea(i);true}}
+            menu.addView(item)
+        }
+        menu.measure(View.MeasureSpec.makeMeasureSpec(dp(188),View.MeasureSpec.EXACTLY),View.MeasureSpec.makeMeasureSpec(0,View.MeasureSpec.UNSPECIFIED))
+        popup.showAsDropDown(anchor,anchor.width-dp(188),-anchor.height-menu.measuredHeight-dp(4))
+    }
+    private fun configureDionaea(i:Int){
+        if(busy)return
+        val files=modelDir().listFiles()?.filter{it.isFile&&it.name.endsWith(".gguf",true)}?.sortedBy{it.name}?:emptyList()
+        val choices=arrayOf("Find a model on Hugging Face")+files.map{it.name}.toTypedArray()
+        StudioSheet().setTitle(dionaeaNames[i]+" model").setItems(choices){_,j->
+            if(j==0){modeDownload=i;searchModels(i+1)}else{val file=files[j-1];perform{activate(file);assignDionaea(i,file);showChat()}}
+        }.show()
+    }
     private fun showChat(){
         val title=selected.joinToString(", "){cards.getJSONObject(it).optString("name")}
         val p=resetPage("chat",title,false);p.setBackgroundColor(when(prefs.getInt("chatBg",0)){1->0xff142335.toInt();2->0xff101010.toInt();else->bg})
@@ -377,6 +411,8 @@ class MainActivity : AppCompatActivity() {
         val row=LinearLayout(this);input=EditText(this).apply{hint="Scrivi un messaggio...";setTextColor(0xffcdd6f4.toInt());setHintTextColor(muted);maxLines=5;background=rounded(panel);setPadding(dp(12),dp(12),dp(12),dp(12))}
         row.addView(input,LinearLayout.LayoutParams(0,-2,1f))
         send=Button(this).apply{text="➤";setTextColor(bg);backgroundTintList=ColorStateList.valueOf(accent);setOnClickListener{if(busy){job?.cancel();return@setOnClickListener};val msg=input.text.toString().trim();if(!ready){toast("Carica prima un modello GGUF");models()}else if(msg.isNotEmpty()){input.text.clear();generate(msg)}else toast("Scrivi un messaggio")}}
+        val switcher=textView("▤",21f,accent).apply{gravity=Gravity.CENTER;background=rounded(panel,50);setOnClickListener{chooseDionaea(this)};setOnLongClickListener{configureDionaea(activeDionaea());true}}
+        dionaeaButton=switcher;row.gravity=Gravity.CENTER_VERTICAL;row.addView(switcher,LinearLayout.LayoutParams(dp(40),dp(40)).apply{marginStart=dp(5);marginEnd=dp(5)});refreshDionaea()
         row.addView(send);p.addView(row)
         val bottom=LinearLayout(this);button(bottom,"Prossimo personaggio"){generate(null)};button(bottom,"Rigenera"){regenerate()};p.addView(bottom)
         render()
@@ -552,7 +588,7 @@ class MainActivity : AppCompatActivity() {
         setStatus("Loading "+file.name)
         ready=false
         withContext(Dispatchers.IO){if(engine.state.value is InferenceEngine.State.ModelReady || engine.state.value is InferenceEngine.State.Error)engine.cleanUp();engine.loadModel(file.absolutePath)}
-        model=file;ready=true;prefs.edit().putString("lastModel",file.name).apply();setStatus("Ready • "+file.name)
+        model=file;ready=true;prefs.edit().putString("lastModel",file.name).apply();if(assignedMode(0)==null&&assignedMode(1)!=file&&assignedMode(2)!=file&&modeDownload<0)assignDionaea(0,file);refreshDionaea();setStatus("Ready • "+file.name)
     }
     private fun models(){
         val p=resetPage("models","Modelli IA",false)
@@ -579,7 +615,7 @@ class MainActivity : AppCompatActivity() {
     private fun downloadDialog(initial:String=""){
         val field=EditText(this).apply{hint="https://huggingface.co/.../resolve/main/model.gguf";setSingleLine(false);setText(initial)}
         StudioSheet().setTitle("Hugging Face GGUF").setView(field).setPositiveButton("Scarica"){_,_->
-            val address=field.text.toString().trim()
+            val address=field.text.toString().trim();val targetMode=modeDownload;modeDownload=-1
             perform{
                 val url=URL(address);require(url.protocol=="https" && url.host=="huggingface.co" && url.path.contains("/resolve/") && url.path.endsWith(".gguf",true)){"Use a direct Hugging Face GGUF resolve URL"}
                 val file=File(modelDir(),File(url.path).name);val tmp=File(file.path+".partial")
@@ -590,7 +626,7 @@ class MainActivity : AppCompatActivity() {
                     try{require(conn.responseCode in 200..299){"HTTP "+conn.responseCode}
                     conn.inputStream.use{src->tmp.outputStream().use{out->val buf=ByteArray(65536);while(true){ensureActive();val n=src.read(buf);if(n<0)break;out.write(buf,0,n)}}};check(tmp.renameTo(file))}
                     finally{conn.disconnect();tmp.delete()}
-                };activate(file)
+                };activate(file);if(targetMode in 0..2){assignDionaea(targetMode,file);showChat()}
             }
         }.setNegativeButton("Annulla",null).show()
     }
@@ -806,7 +842,7 @@ class MainActivity : AppCompatActivity() {
         conn.connectTimeout=15000;conn.readTimeout=20000
         try{require(conn.responseCode in 200..299){"HTTP "+conn.responseCode};conn.inputStream.bufferedReader().use{it.readText()}}finally{conn.disconnect()}
     }
-    private fun searchModels(){
+    private fun searchModels(initialPurpose:Int=0){
         if(busy){toast("Operation in progress");return}
         val p=resetPage("hf","Hugging Face",false)
         val field=EditText(this).apply{hint="Search GGUF models";setSingleLine(true);setTextColor(0xffcdd6f4.toInt());setHintTextColor(muted);background=rounded(panel,16);setPadding(dp(14),dp(12),dp(14),dp(12))}
@@ -816,9 +852,9 @@ class MainActivity : AppCompatActivity() {
         val sort=Spinner(this).apply{adapter=ArrayAdapter(this@MainActivity,android.R.layout.simple_spinner_dropdown_item,arrayOf("Relevance","Downloads","Likes","Recently updated"))}
         p.addView(sort)
         heading(p,"Purpose")
-        val purposes=arrayOf("All models","General Assistant","Roleplay","Romance","Adult / NSFW","Creative Writing","Multilingual")
-        val terms=arrayOf(arrayOf(""),arrayOf("instruct","assistant"),arrayOf("roleplay","role-play","rp"),arrayOf("romance","romantic"),arrayOf("nsfw","adult"),arrayOf("creative-writing","storytelling","writer"),arrayOf("multilingual"))
-        val category=Spinner(this).apply{adapter=ArrayAdapter(this@MainActivity,android.R.layout.simple_spinner_dropdown_item,purposes)}
+        val purposes=arrayOf("All models","Chatting","Romance","Adult")
+        val terms=arrayOf(arrayOf(""),arrayOf("instruct","assistant","roleplay"),arrayOf("romance","romantic"),arrayOf("adult","nsfw"))
+        val category=Spinner(this).apply{adapter=ArrayAdapter(this@MainActivity,android.R.layout.simple_spinner_dropdown_item,purposes);setSelection(initialPurpose.coerceIn(0,purposes.lastIndex))}
         p.addView(category)
         p.addView(textView("Categories use repository names and metadata, not quality benchmarks.",12f,muted))
         val results=column()
