@@ -314,6 +314,7 @@ class MainActivity : AppCompatActivity() {
         heading(p,"Il tuo spazio")
         pair(tile("♧","Chat di gruppo","Più personaggi",accent){newSession(true)},tile("◇","Personaggi",cards.length().toString()+" nella raccolta",0xffcba6f7.toInt()){showCharacters()})
         pair(tile("▤","Grimorio","Contesto e mondi",0xffa6e3a1.toInt()){loreDialog()},tile("⬡","Modelli GGUF",if(ready)"Modello attivo" else "Inferenza locale",0xfffab387.toInt()){models()})
+        addCard(p,card("Memory slots","Save and resume story checkpoints"){memorySlotDialog()})
         heading(p,"Recent conversations")
         p.addView(textView("Hold a conversation to manage it.",12f,muted))
         if(sessions.length()==0 && history.length()==0)addCard(p,card("Ancora nessuna storia","Inizia una sessione per ritrovarla qui."){newSession(false)})
@@ -550,8 +551,9 @@ class MainActivity : AppCompatActivity() {
         val p=resetPage("characters","Personaggi")
         addCard(p,card("＋   Crea personaggio"){editCard(-1)})
         addCard(p,card("＋ Narratore","Descrive ambiente ed eventi senza controllare l’utente"){val n=JSONObject().put("name","Narratore").put("description","An impartial fictional narrator describing the environment, events, and consequences. Do not speak or act for the user or other named participants. Keep continuity.").put("personality","Vivid, concise, consistent, and attentive to details.");cards.put(n);persist();editCard(cards.length()-1)})
-        addCard(p,card("↓   Importa JSON"){pickCard.launch(arrayOf("*/*"))})
-        for(i in 0 until cards.length()){val c=cards.getJSONObject(i);val row=LinearLayout(this).apply{gravity=Gravity.CENTER_VERTICAL;background=rounded(panel);setPadding(dp(12),dp(10),dp(12),dp(10));addView(avatarView(c,56));val info=column().apply{setPadding(dp(12),0,0,0);addView(textView(c.optString("name"),17f,accent));addView(textView(c.optString("description").take(100),13f,muted))};addView(info,LinearLayout.LayoutParams(0,-2,1f));setOnClickListener{editCard(i)}};addCard(p,row)}
+        addCard(p,card("↓   Import JSON"){pickCard.launch(arrayOf("*/*"))})
+        addCard(p,card("Import share code"){importShare()})
+        for(i in 0 until cards.length()){val c=cards.getJSONObject(i);val row=LinearLayout(this).apply{gravity=Gravity.CENTER_VERTICAL;background=rounded(panel);setPadding(dp(12),dp(10),dp(12),dp(10));addView(avatarView(c,56));val info=column().apply{setPadding(dp(12),0,0,0);addView(textView(c.optString("name"),17f,accent));addView(textView(c.optString("description").take(100),13f,muted))};addView(info,LinearLayout.LayoutParams(0,-2,1f));setOnClickListener{editCard(i)};setOnLongClickListener{shareCharacter(i);true}};addCard(p,row)}
     }
     private fun showSettings(){
         val p=resetPage("settings","Impostazioni")
@@ -655,10 +657,10 @@ class MainActivity : AppCompatActivity() {
         }.setNegativeButton("Annulla",null).show()
     }
     private val exportBackup=registerForActivityResult(ActivityResultContracts.CreateDocument("application/json")){uri->
-        if(uri!=null)try{persist();val data=JSONObject().put("cards",cards).put("sessions",sessions).put("history",history).put("selected",JSONArray(selected)).put("activeSession",activeSession).put("memory",prefs.getString("memory","")).put("personas",personas()).put("userProfile",JSONObject(prefs.getString("userProfile","{}")?:"{}")).put("lorebooks",books());contentResolver.openOutputStream(uri)!!.bufferedWriter().use{it.write(data.toString())};toast("Backup salvato")}catch(e:Exception){showError(e)}
+        if(uri!=null)try{persist();val data=JSONObject().put("cards",cards).put("sessions",sessions).put("history",history).put("selected",JSONArray(selected)).put("activeSession",activeSession).put("memory",prefs.getString("memory","")).put("personas",personas()).put("userProfile",JSONObject(prefs.getString("userProfile","{}")?:"{}")).put("lorebooks",books()).put("memorySlots",memorySlots());contentResolver.openOutputStream(uri)!!.bufferedWriter().use{it.write(data.toString())};toast("Backup salvato")}catch(e:Exception){showError(e)}
     }
     private val importBackup=registerForActivityResult(ActivityResultContracts.OpenDocument()){uri->
-        if(uri!=null)try{val d=JSONObject(contentResolver.openInputStream(uri)!!.bufferedReader().use{it.readText()});val restored=d.getJSONArray("cards");require(restored.length()>0);cards=restored;sessions=d.optJSONArray("sessions")?:JSONArray();history=d.optJSONArray("history")?:JSONArray();val ids=d.optJSONArray("selected")?:JSONArray().put(0);selected=(0 until ids.length()).map{ids.getInt(it)}.filter{it in 0 until cards.length()}.toMutableList();if(selected.isEmpty())selected.add(0);activeSession=d.optInt("activeSession",-1);prefs.edit().putString("memory",d.optString("memory")).apply();d.optJSONArray("personas")?.let{prefs.edit().putString("personas",it.toString()).apply()};d.optJSONArray("lorebooks")?.let{prefs.edit().putString("lorebooks",it.toString()).apply()};d.optJSONObject("userProfile")?.let{activatePersona(it)};persist();showHome();toast("Backup restored")}catch(e:Exception){showError(e)}
+        if(uri!=null)try{val d=JSONObject(contentResolver.openInputStream(uri)!!.bufferedReader().use{it.readText()});val restored=d.getJSONArray("cards");require(restored.length()>0);cards=restored;sessions=d.optJSONArray("sessions")?:JSONArray();history=d.optJSONArray("history")?:JSONArray();val ids=d.optJSONArray("selected")?:JSONArray().put(0);selected=(0 until ids.length()).map{ids.getInt(it)}.filter{it in 0 until cards.length()}.toMutableList();if(selected.isEmpty())selected.add(0);activeSession=d.optInt("activeSession",-1);prefs.edit().putString("memory",d.optString("memory")).apply();d.optJSONArray("personas")?.let{prefs.edit().putString("personas",it.toString()).apply()};d.optJSONArray("lorebooks")?.let{prefs.edit().putString("lorebooks",it.toString()).apply()};d.optJSONObject("userProfile")?.let{activatePersona(it)};saveSlots(d.optJSONArray("memorySlots")?:JSONArray());persist();showHome();toast("Backup restored")}catch(e:Exception){showError(e)}
     }
     private fun backupDialog(){
         StudioSheet().setTitle("Backup").setItems(arrayOf("Esporta backup JSON","Ripristina backup (sostituisce i dati)")){_,i->if(i==0)exportBackup.launch("CharacterStudio-backup.json")else importBackup.launch(arrayOf("*/*"))}.show()
@@ -930,10 +932,92 @@ class MainActivity : AppCompatActivity() {
             prefs.edit().putInt("autoTurns",autoTurns).putInt("maxTokens",maxTokens).apply()
         }.setNegativeButton("Annulla",null).show()
     }
+    private fun memorySlots()=JSONArray(prefs.getString("memorySlots","[]")?:"[]")
+    private fun saveSlots(slots:JSONArray){prefs.edit().putString("memorySlots",slots.toString()).apply()}
+    private fun saveMemorySlot(){
+        if(busy||activeSession !in 0 until sessions.length()){toast("Open a conversation first");return}
+        val field=EditText(this).apply{setText(sessions.getJSONObject(activeSession).optString("title")+" · Save");setSingleLine(true)}
+        StudioSheet().setTitle("Save story checkpoint").setView(field).setPositiveButton("Save"){_,_->
+            persist()
+            val snapshot=JSONObject(sessions.getJSONObject(activeSession).toString())
+            snapshot.put("slotName",field.text.toString().ifBlank{"Checkpoint"}).put("savedAt",System.currentTimeMillis())
+            snapshot.put("profile",JSONObject(prefs.getString("userProfile","{}")?:"{}"))
+            val participants=JSONArray();selected.forEach{i->participants.put(JSONObject().put("index",i).put("name",cards.getJSONObject(i).optString("name")))}
+            snapshot.put("participants",participants)
+            val all=memorySlots();all.put(snapshot);saveSlots(all);toast("Checkpoint saved")
+        }.setNegativeButton("Cancel",null).show()
+    }
+    private fun memorySlotDialog(){
+        if(busy)return
+        val all=memorySlots()
+        val labels=arrayOf("＋ Save current story")+Array(all.length()){i->val a=all.getJSONObject(i);a.optString("slotName")+" · "+(a.optJSONArray("history")?.length()?:0)+" messages"}
+        StudioSheet().setTitle("Memory slots").setItems(labels){_,j->
+            if(j==0)saveMemorySlot()else{
+                val slot=all.getJSONObject(j-1)
+                StudioSheet().setTitle(slot.optString("slotName")).setItems(arrayOf("Resume as new conversation","Load memory only","Rename","Delete")){_,choice->
+                    when(choice){
+                        0->{
+                            val ids=slot.optJSONArray("selected")?:JSONArray()
+                            val participants=slot.optJSONArray("participants")?:JSONArray()
+                            val valid=ids.length()>0&&(0 until ids.length()).all{k->val idx=ids.optInt(k,-1);idx in 0 until cards.length()&&(participants.optJSONObject(k)?.optString("name")?:cards.getJSONObject(idx).optString("name"))==cards.getJSONObject(idx).optString("name")}
+                            if(!valid){toast("Saved participants no longer match the library")}else{
+                                persist();val copy=JSONObject(slot.toString());copy.put("title",slot.optString("slotName"));sessions.put(copy)
+                                val newIndex=sessions.length()-1
+                                slot.optJSONObject("profile")?.takeIf{it.optString("name").isNotBlank()}?.let{activatePersona(it)}
+                                openSession(newIndex)
+                            }
+                        }
+                        1->if(activeSession !in 0 until sessions.length())toast("Open a conversation first")else StudioSheet().setTitle("Replace current pinned memory?").setPositiveButton("Load"){_,_->prefs.edit().putString("memory",slot.optString("memory")).apply();persist();toast("Memory loaded")}.setNegativeButton("Cancel",null).show()
+                        2->{val field=EditText(this).apply{setText(slot.optString("slotName"))};StudioSheet().setTitle("Rename checkpoint").setView(field).setPositiveButton("Save"){_,_->slot.put("slotName",field.text.toString().ifBlank{"Checkpoint"});saveSlots(all);memorySlotDialog()}.show()}
+                        3->StudioSheet().setTitle("Delete checkpoint?").setPositiveButton("Delete"){_,_->all.remove(j-1);saveSlots(all);memorySlotDialog()}.setNegativeButton("Cancel",null).show()
+                    }
+                }.show()
+            }
+        }.show()
+    }
     private fun memoryDialog(){
         if(busy)return
-        val field=EditText(this).apply{hint="Fatti da ricordare nella conversazione";minLines=4;setText(prefs.getString("memory",""))}
-        StudioSheet().setTitle("Memoria della conversazione").setView(field).setPositiveButton("Salva"){_,_->prefs.edit().putString("memory",field.text.toString()).apply()}.setNegativeButton("Annulla",null).show()
+        val field=EditText(this).apply{hint="Facts to remember";minLines=4;setText(prefs.getString("memory",""))}
+        StudioSheet().setTitle("Conversation memory").setView(field).setPositiveButton("Save"){_,_->prefs.edit().putString("memory",field.text.toString()).apply();persist()}.setNeutralButton("Slots"){_,_->memorySlotDialog()}.setNegativeButton("Cancel",null).show()
+    }
+    private fun portableCard(i:Int):JSONObject{
+        val d=JSONObject(cards.getJSONObject(i).toString())
+        val all=books()
+        val book=(0 until all.length()).mapNotNull{all.optJSONObject(it)}.firstOrNull{it.optString("id")==d.optString("lorebook_id")&&d.optString("lorebook_id").isNotBlank()}
+        if(book!=null)d.put("character_book",JSONObject(book.toString()))
+        d.remove("lorebook_id")
+        return JSONObject().put("spec","chara_card_v2").put("spec_version","2.0").put("data",d)
+    }
+    private fun encodeShare(i:Int):String{
+        val bytes=java.io.ByteArrayOutputStream()
+        java.util.zip.GZIPOutputStream(bytes).use{it.write(portableCard(i).toString().toByteArray(Charsets.UTF_8))}
+        return "CS1-"+android.util.Base64.encodeToString(bytes.toByteArray(),android.util.Base64.URL_SAFE or android.util.Base64.NO_WRAP or android.util.Base64.NO_PADDING)
+    }
+    private fun importShare(){
+        if(busy)return
+        val field=EditText(this).apply{hint="CS1-...";minLines=4;maxLines=8}
+        StudioSheet().setTitle("Import share code").setView(field).setPositiveButton("Import"){_,_->try{
+            val code=field.text.toString().filterNot{it.isWhitespace()}
+            require(code.startsWith("CS1-")&&code.length<=4000000){"Invalid or oversized share code"}
+            val compressed=android.util.Base64.decode(code.substring(4),android.util.Base64.URL_SAFE)
+            val out=java.io.ByteArrayOutputStream()
+            java.util.zip.GZIPInputStream(compressed.inputStream()).use{stream->val buffer=ByteArray(8192);while(true){val n=stream.read(buffer);if(n<0)break;require(out.size()+n<=8000000){"Share code expands beyond size limit"};out.write(buffer,0,n)}}
+            val data=JSONObject(out.toString("UTF-8")).getJSONObject("data")
+            require(data.optString("name").isNotBlank()){"Missing character name"}
+            data.remove("lorebook_id");cards.put(data);persist();editCard(cards.length()-1)
+        }catch(e:Exception){showError(e)}}.setNegativeButton("Cancel",null).show()
+    }
+    private var sharedCardJson=""
+    private val shareCardFile=registerForActivityResult(ActivityResultContracts.CreateDocument("application/json")){uri->
+        if(uri!=null)try{contentResolver.openOutputStream(uri)!!.bufferedWriter().use{it.write(sharedCardJson)};toast("Character exported")}catch(e:Exception){showError(e)}
+        sharedCardJson=""
+    }
+    private fun shareCharacter(i:Int){
+        if(busy)return
+        StudioSheet().setTitle("Share character").setItems(arrayOf("Export portable JSON file","Copy offline share code","Send offline share code")){_,choice->try{
+            if(choice==0){sharedCardJson=portableCard(i).toString();shareCardFile.launch("CharacterStudio-character.json")}
+            else{val code=encodeShare(i);if(choice==1){(getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager).setPrimaryClip(android.content.ClipData.newPlainText("Character Studio",code));toast("Share code copied")}else{require(code.length<300000){"Code too large for sharing; export JSON instead"};startActivity(android.content.Intent.createChooser(android.content.Intent(android.content.Intent.ACTION_SEND).setType("text/plain").putExtra(android.content.Intent.EXTRA_TEXT,code),"Share character"))}}
+        }catch(e:Exception){showError(e)}}.show()
     }
     private suspend fun fetchJson(address:String):String=withContext(Dispatchers.IO){
         val conn=URL(address).openConnection() as HttpURLConnection
