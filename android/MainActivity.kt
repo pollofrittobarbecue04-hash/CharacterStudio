@@ -343,16 +343,16 @@ class MainActivity : AppCompatActivity() {
         if(busy){toast("Operazione in corso");return}
         val names=Array(cards.length()){cards.getJSONObject(it).optString("name")}
         val dialog=StudioSheet().setTitle(if(group)"Scegli partecipanti" else "Scegli personaggio")
-        if(group){val checked=BooleanArray(names.size);dialog.setMultiChoiceItems(names,checked){_,i,v->checked[i]=v}.setPositiveButton("Crea"){_,_->val indexes=checked.indices.filter{checked[it]}.take(10);if(indexes.size<2)toast("Seleziona almeno due personaggi")else startSession(indexes)}}else dialog.setItems(names){_,i->startSession(listOf(i))}
+        if(group){val checked=BooleanArray(names.size);dialog.setMultiChoiceItems(names,checked){_,i,v->checked[i]=v}.setPositiveButton("Create"){_,_->val indexes=checked.indices.filter{checked[it]}.take(10);if(indexes.size<2)toast("Select at least two characters")else startSession(indexes)}}else dialog.setItems(names){_,i->val c=cards.getJSONObject(i);val alt=c.optJSONArray("alternate_greetings")?:JSONArray();val greetings=listOf(c.optString("first_mes"))+(0 until alt.length()).map{alt.optString(it)};if(greetings.size>1)StudioSheet().setTitle("Choose opening").setItems(greetings.mapIndexed{j,t->(j+1).toString()+". "+t.take(110)}.toTypedArray()){_,j->startSession(listOf(i),greetings[j])}.show()else startSession(listOf(i))}
         dialog.setNegativeButton("Annulla",null).show()
     }
-    private fun startSession(indexes:List<Int>){
+    private fun startSession(indexes:List<Int>,opening:String?=null){
         persist()
         selected=indexes.toMutableList();history=JSONArray();cursor=0;resetDionaeaContext()
         activeSession=sessions.length()
         val title=indexes.joinToString(", "){cards.getJSONObject(it).optString("name")}
         sessions.put(JSONObject().put("title",title))
-        for(i in indexes){val c=cards.getJSONObject(i);val first=c.optString("first_mes").replace("{{char}}",c.optString("name")).replace("{{user}}",prefs.getString("userName","You")?:"You");if(first.isNotBlank())history.put(JSONObject().put("role","assistant").put("speaker",i).put("name",c.optString("name")).put("text",first))}
+        for(i in indexes){val c=cards.getJSONObject(i);val first=(opening?:c.optString("first_mes")).replace("{{char}}",c.optString("name")).replace("{{user}}",prefs.getString("userName","You")?:"You");if(first.isNotBlank())history.put(JSONObject().put("role","assistant").put("speaker",i).put("name",c.optString("name")).put("text",first))}
         prefs.edit().remove("memory").apply();persist();showChat()
     }
     private fun openSession(i:Int){
@@ -482,25 +482,35 @@ class MainActivity : AppCompatActivity() {
         val switcher=textView("▤",21f,accent).apply{gravity=Gravity.CENTER;background=rounded(panel,50);setOnClickListener{chooseDionaea(this)};setOnLongClickListener{configureDionaea(activeDionaea());true}}
         dionaeaButton=switcher;row.gravity=Gravity.CENTER_VERTICAL;row.addView(switcher,LinearLayout.LayoutParams(dp(40),dp(40)).apply{marginStart=dp(5);marginEnd=dp(5)});refreshDionaea()
         row.addView(send);p.addView(row)
-        val bottom=LinearLayout(this);button(bottom,"Prossimo personaggio"){generate(null)};button(bottom,"Rigenera"){regenerate()};p.addView(bottom)
+        val bottom=LinearLayout(this);button(bottom,"Continue"){generate(null)};button(bottom,"Reroll"){regenerate()};p.addView(bottom)
         render()
     }
-    private fun regenerate(){
+    private fun regenerate(at:Int=history.length()-1){
         if(busy||!ready||history.length()==0){toast("Modello non disponibile o occupato");return}
-        val m=history.getJSONObject(history.length()-1)
+        if(at !in 0 until history.length())return
+        val m=history.getJSONObject(at)
         val speaker=m.optInt("speaker",(0 until cards.length()).firstOrNull{cards.getJSONObject(it).optString("name")==m.optString("name")}?:-1)
         if(m.optString("role")=="user"||speaker !in 0 until cards.length()){toast("Seleziona una risposta IA");return}
         val alts=m.optJSONArray("alternatives")?:JSONArray().put(m.optString("text"))
         pendingAlternatives=JSONArray(alts.toString());pendingSpeaker=speaker
-        history.remove(history.length()-1);render()
-        perform{try{replyOnce(speaker)}catch(e:Throwable){history.put(m);persist();render();throw e}finally{pendingAlternatives=null;pendingSpeaker=-1}}
+        val original=JSONArray(history.toString())
+        val prefix=JSONArray();for(j in 0 until at)prefix.put(history.getJSONObject(j))
+        history=prefix;render()
+        perform{
+            try{
+                replyOnce(speaker)
+                val replacement=history.getJSONObject(history.length()-1)
+                original.put(at,replacement);history=original;persist();render()
+            }catch(e:Throwable){history=original;persist();render();throw e}
+            finally{pendingAlternatives=null;pendingSpeaker=-1}
+        }
     }
     private fun messageMenu(){
         if(busy||history.length()==0)return
         val names=Array(history.length()){i->val m=history.getJSONObject(i);(i+1).toString()+". "+m.optString("name")+": "+m.optString("text").take(65)}
         StudioSheet().setTitle("Scegli messaggio").setItems(names){_,i->
             val m=history.getJSONObject(i)
-            val choices=arrayOf("Modifica","Fissa nella memoria","Crea ramo da qui","Risposte alternative","Elimina messaggio","Leggi ad alta voce")
+            val choices=arrayOf("Edit","Pin to memory","Branch from here","Alternative replies","Delete message","Read aloud","Reroll reply","Move message")
             StudioSheet().setTitle("Azioni messaggio").setItems(choices){_,action->when(action){
                 0->{val e=EditText(this).apply{minLines=4;setText(m.optString("text"))};StudioSheet().setTitle("Modifica messaggio").setView(e).setPositiveButton("Salva"){_,_->m.put("text",e.text.toString());persist();render()}.show()}
                 1->{val old=prefs.getString("memory","")?:"";prefs.edit().putString("memory",(old+"\n"+m.optString("name")+": "+m.optString("text")).trim()).apply();persist();toast("Ricordo fissato")}
@@ -508,7 +518,19 @@ class MainActivity : AppCompatActivity() {
                 3->{val alts=m.optJSONArray("alternatives");if(alts==null||alts.length()<2)toast("Nessuna alternativa salvata")else StudioSheet().setTitle("Risposte alternative").setItems(Array(alts.length()){j->(j+1).toString()+". "+alts.optString(j).take(100)}){_,j->m.put("text",alts.optString(j));persist();render()}.show()}
                 4->StudioSheet().setTitle("Eliminare questo messaggio?").setPositiveButton("Elimina"){_,_->history.remove(i);persist();render()}.show()
                 5->speakText(m.optString("text"))
+                6->regenerate(i)
+                7->moveMessage(i)
             }}.show()
+        }.show()
+    }
+    private fun moveMessage(from:Int){
+        if(busy||from !in 0 until history.length()||history.length()<2)return
+        val destinations=(0 until history.length()).filter{it!=from}
+        val labels=destinations.map{(it+1).toString()+". "+history.getJSONObject(it).optString("name")+": "+history.getJSONObject(it).optString("text").take(50)}.toTypedArray()
+        StudioSheet().setTitle("Move to position").setItems(labels){_,choice->
+            val items=(0 until history.length()).map{history.getJSONObject(it)}.toMutableList()
+            val message=items.removeAt(from);items.add(destinations[choice],message)
+            history=JSONArray(items);resetDionaeaContext();persist();render()
         }.show()
     }
     private var speech:android.speech.tts.TextToSpeech?=null
@@ -757,7 +779,10 @@ class MainActivity : AppCompatActivity() {
         field(sections[0],"personality","Personalità","Comportamento e modo di parlare",5)
         field(sections[0],"costume","Costume / abbigliamento","Aspetto e vestiti",3)
         field(sections[1],"scenario","Scenario","Ambientazione e situazione iniziale",4)
-        field(sections[1],"first_mes","Messaggio iniziale","Il primo messaggio del personaggio",4)
+        field(sections[1],"first_mes","First message","Opening message",4)
+        heading(sections[1],"Alternate greetings")
+        val greetings=EditText(this).apply{hint="Separate greetings with a line containing ---";minLines=4;setTextColor(0xffcdd6f4.toInt());val arr=old.optJSONArray("alternate_greetings")?:JSONArray();setText((0 until arr.length()).joinToString("\n---\n"){arr.optString(it)})}
+        addCard(sections[1],greetings)
         field(sections[1],"mes_example","Esempi di dialogo","Esempi di conversazione",5)
         heading(sections[2],"Istruzioni avanzate")
         field(sections[2],"rulebook","Rulebook","Regole del mondo e limiti del personaggio",4)
@@ -778,6 +803,7 @@ class MainActivity : AppCompatActivity() {
             if(syncing)return
             syncing=true
             fields.forEach{(key,value)->old.put(key,value.text.toString())}
+            old.put("alternate_greetings",JSONArray(greetings.text.toString().split("\n---\n").map{it.trim()}.filter{it.isNotBlank()}))
             val editable=JSONObject();old.keys().forEach{key->if(key!="avatar_data")editable.put(key,old.get(key))};json.setText(editable.toString(2));validation.text="JSON valido"
             syncing=false
         }
@@ -786,7 +812,7 @@ class MainActivity : AppCompatActivity() {
             override fun onTextChanged(s:CharSequence?,start:Int,before:Int,count:Int){action()}
             override fun afterTextChanged(s:android.text.Editable?){}
         })}
-        fields.values.forEach{watch(it){syncFields()}};bookRow.getChildAt(0).setOnTouchListener{_,_->false}
+        fields.values.forEach{watch(it){syncFields()}};watch(greetings){syncFields()};bookRow.getChildAt(0).setOnTouchListener{_,_->false}
         syncFields()
         watch(json){
             if(!syncing){
@@ -796,6 +822,7 @@ class MainActivity : AppCompatActivity() {
                     val keys=old.keys().asSequence().toList();keys.forEach{if(it!="avatar_data")old.remove(it)}
                     data.keys().forEach{key->old.put(key,data.get(key))}
                     fields.forEach{(key,value)->value.setText(old.optString(key))}
+                    val alt=old.optJSONArray("alternate_greetings")?:JSONArray();greetings.setText((0 until alt.length()).joinToString("\n---\n"){alt.optString(it)})
                     refreshBook()
                     validation.text="JSON valido · campi aggiornati"
                 }catch(_:Exception){validation.text="JSON non valido · completa la sintassi"}
