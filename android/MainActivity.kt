@@ -472,7 +472,12 @@ class MainActivity : AppCompatActivity() {
     private fun showChat(){
         val title=sessions.optJSONObject(activeSession)?.optString("title")?.takeIf{it.isNotBlank()}?:selected.joinToString(", "){cards.getJSONObject(it).optString("name")}
         val p=resetPage("chat",title,false);p.setBackgroundColor(when(prefs.getInt("chatBg",0)){1->0xff142335.toInt();2->0xff101010.toInt();else->bg})
-        val avatars=LinearLayout(this);selected.forEach{avatars.addView(avatarView(cards.getJSONObject(it),44))};p.addView(avatars)
+        val avatars=LinearLayout(this).apply{gravity=Gravity.CENTER_VERTICAL}
+        selected.forEach{i->
+            val tile=LinearLayout(this).apply{gravity=Gravity.CENTER_VERTICAL;addView(avatarView(cards.getJSONObject(i),40));if(isGroupChat())addView(textView("⋮",22f,accent).apply{gravity=Gravity.CENTER;contentDescription="Change status of "+cards.getJSONObject(i).optString("name");setOnClickListener{castMemberMenu(i)}},LinearLayout.LayoutParams(dp(32),dp(44)))}
+            avatars.addView(tile)
+        }
+        p.addView(HorizontalScrollView(this).apply{isHorizontalScrollBarEnabled=false;addView(avatars)})
         val actions=LinearLayout(this);if(isGroupChat())button(actions,"Cast"){chooseGroup()};button(actions,"Memory"){memoryDialog()};button(actions,"Modello"){models()};p.addView(actions)
         val more=LinearLayout(this);button(more,"Messaggi"){messageMenu()};button(more,"Identità"){personaLibrary()};button(more,"Statistiche"){performanceDialog()};p.addView(more)
         transcript=textView("",prefs.getInt("chatFont",16).toFloat()).apply{setTextIsSelectable(true);setPadding(dp(8),dp(8),dp(8),dp(8))}
@@ -876,22 +881,31 @@ class MainActivity : AppCompatActivity() {
         val reason=EditText(this).apply{hint="Optional story reason";minLines=2}
         StudioSheet().setTitle(state+" · "+cards.getJSONObject(i).optString("name")).setView(reason).setPositiveButton("Confirm"){_,_->castEvent(i,state,reason.text.toString().trim())}.setNegativeButton("Cancel",null).show()
     }
+    private fun castMemberMenu(i:Int){
+        if(busy||!isGroupChat())return
+        val state=castStatus().optJSONObject(i.toString())?.optString("state")?:""
+        if(i in selected)StudioSheet().setTitle(cards.getJSONObject(i).optString("name")).setItems(arrayOf("Leave scene","Remove from cast","Mark deceased")){_,k->castChange(i,arrayOf("Absent","Removed","Deceased")[k])}.show()
+        else if(state=="Deceased")StudioSheet().setTitle("Restore deceased character?").setPositiveButton("Restore"){_,_->castChange(i,"Active")}.setNegativeButton("Cancel",null).show()
+        else castChange(i,"Active")
+    }
     private fun chooseGroup(){
         if(busy||!isGroupChat())return
         val statuses=castStatus()
-        val names=arrayOf("Turn order")+Array(cards.length()){i->
+        val list=column()
+        val container=ScrollView(this).apply{addView(list)}
+        val dialog=StudioSheet().setTitle("Manage cast").setView(container).setNegativeButton("Close",null).create()
+        for(i in 0 until cards.length()){
             val state=if(i in selected)"Active" else statuses.optJSONObject(i.toString())?.optString("state")?:"Not present"
-            cards.getJSONObject(i).optString("name")+" · "+state
+            val row=LinearLayout(this).apply{gravity=Gravity.CENTER_VERTICAL;setPadding(dp(12),dp(8),dp(8),dp(8))}
+            row.addView(avatarView(cards.getJSONObject(i),40))
+            val info=column().apply{setPadding(dp(10),0,0,0);addView(textView(cards.getJSONObject(i).optString("name"),16f));addView(textView(state,13f,when(state){"Active"->0xffa6e3a1.toInt();"Deceased"->0xfff38ba8.toInt();"Absent"->0xfff9e2af.toInt();else->muted}))}
+            row.addView(info,LinearLayout.LayoutParams(0,-2,1f))
+            val menu=textView("⋮",26f,accent).apply{gravity=Gravity.CENTER;contentDescription="Change status of "+cards.getJSONObject(i).optString("name");setOnClickListener{dialog.dismiss();castMemberMenu(i)}}
+            row.addView(menu,LinearLayout.LayoutParams(dp(48),dp(48)));list.addView(row)
         }
-        StudioSheet().setTitle("Manage cast").setItems(names){_,j->
-            if(j==0){StudioSheet().setTitle("Turn order").setSingleChoiceItems(arrayOf("Natural","Sequential","Random","Manual"),mode){d,i->mode=i;persist();d.dismiss()}.show()}
-            else{
-                val i=j-1;val state=statuses.optJSONObject(i.toString())?.optString("state")?:""
-                if(i in selected)StudioSheet().setTitle(cards.getJSONObject(i).optString("name")).setItems(arrayOf("Leave scene","Remove from cast","Mark deceased")){_,k->castChange(i,arrayOf("Absent","Removed","Deceased")[k])}.show()
-                else if(state=="Deceased")StudioSheet().setTitle("Restore deceased character?").setPositiveButton("Restore"){_,_->castChange(i,"Active")}.setNegativeButton("Cancel",null).show()
-                else castChange(i,"Active")
-            }
-        }.show()
+        val controls=LinearLayout(this)
+        button(controls,"Turn order"){dialog.dismiss();StudioSheet().setTitle("Turn order").setSingleChoiceItems(arrayOf("Natural","Sequential","Random","Manual"),mode){d,i->mode=i;persist();d.dismiss()}.show()}
+        list.addView(controls);dialog.show()
     }
     private fun castContext():String{
         if(!isGroupChat())return ""
