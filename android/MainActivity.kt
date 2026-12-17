@@ -352,7 +352,7 @@ class MainActivity : AppCompatActivity() {
         selected=indexes.toMutableList();history=JSONArray();cursor=0;resetDionaeaContext()
         activeSession=sessions.length()
         val title=indexes.joinToString(", "){cards.getJSONObject(it).optString("name")}
-        sessions.put(JSONObject().put("title",title))
+        sessions.put(JSONObject().put("title",title).put("group",indexes.size>1).put("castStatus",JSONObject()).put("turnMode",0));mode=0
         for(i in indexes){val c=cards.getJSONObject(i);val first=(opening?:c.optString("first_mes")).replace("{{char}}",c.optString("name")).replace("{{user}}",prefs.getString("userName","You")?:"You");if(first.isNotBlank())history.put(JSONObject().put("role","assistant").put("speaker",i).put("name",c.optString("name")).put("text",first))}
         prefs.edit().remove("memory").apply();persist();showChat()
     }
@@ -362,7 +362,8 @@ class MainActivity : AppCompatActivity() {
         history=c.optJSONArray("history")?:JSONArray();resetDionaeaContext()
         val a=c.optJSONArray("selected")?:JSONArray().put(0)
         selected=(0 until a.length()).map{a.getInt(it)}.filter{it in 0 until cards.length()}.toMutableList()
-        if(selected.isEmpty())selected.add(0)
+        if(selected.isEmpty()&&!c.optBoolean("group",false))selected.add(0)
+        mode=c.optInt("turnMode",0);cursor=0
         prefs.edit().putString("memory",c.optString("memory")).apply()
         persist();showChat()
     }
@@ -469,10 +470,10 @@ class MainActivity : AppCompatActivity() {
         }.show()
     }
     private fun showChat(){
-        val title=selected.joinToString(", "){cards.getJSONObject(it).optString("name")}
+        val title=sessions.optJSONObject(activeSession)?.optString("title")?.takeIf{it.isNotBlank()}?:selected.joinToString(", "){cards.getJSONObject(it).optString("name")}
         val p=resetPage("chat",title,false);p.setBackgroundColor(when(prefs.getInt("chatBg",0)){1->0xff142335.toInt();2->0xff101010.toInt();else->bg})
         val avatars=LinearLayout(this);selected.forEach{avatars.addView(avatarView(cards.getJSONObject(it),44))};p.addView(avatars)
-        val actions=LinearLayout(this);button(actions,"Gruppo"){chooseGroup()};button(actions,"Memoria"){memoryDialog()};button(actions,"Modello"){models()};p.addView(actions)
+        val actions=LinearLayout(this);if(isGroupChat())button(actions,"Cast"){chooseGroup()};button(actions,"Memory"){memoryDialog()};button(actions,"Modello"){models()};p.addView(actions)
         val more=LinearLayout(this);button(more,"Messaggi"){messageMenu()};button(more,"Identità"){personaLibrary()};button(more,"Statistiche"){performanceDialog()};p.addView(more)
         transcript=textView("",prefs.getInt("chatFont",16).toFloat()).apply{setTextIsSelectable(true);setPadding(dp(8),dp(8),dp(8),dp(8))}
         scroll=ScrollView(this).apply{addView(transcript);setOnClickListener{input.clearFocus();(getSystemService(INPUT_METHOD_SERVICE) as android.view.inputmethod.InputMethodManager).hideSoftInputFromWindow(windowToken,0)}}
@@ -515,7 +516,7 @@ class MainActivity : AppCompatActivity() {
             StudioSheet().setTitle("Azioni messaggio").setItems(choices){_,action->when(action){
                 0->{val e=EditText(this).apply{minLines=4;setText(m.optString("text"))};StudioSheet().setTitle("Modifica messaggio").setView(e).setPositiveButton("Salva"){_,_->m.put("text",e.text.toString());persist();render()}.show()}
                 1->{val old=prefs.getString("memory","")?:"";prefs.edit().putString("memory",(old+"\n"+m.optString("name")+": "+m.optString("text")).trim()).apply();persist();toast("Ricordo fissato")}
-                2->{persist();val branch=JSONArray();for(j in 0..i)branch.put(JSONObject(history.getJSONObject(j).toString()));val title=sessions.optJSONObject(activeSession)?.optString("title")?:"Chat";activeSession=sessions.length();history=branch;sessions.put(JSONObject().put("title",title+" · Ramo"));persist();showChat()}
+                2->{persist();val branch=JSONArray();for(j in 0..i)branch.put(JSONObject(history.getJSONObject(j).toString()));val source=sessions.optJSONObject(activeSession);val title=source?.optString("title")?:"Chat";val branched=JSONObject(source?.toString()?:"{}");activeSession=sessions.length();history=branch;sessions.put(branched.put("title",title+" · Branch"));persist();showChat()}
                 3->{val alts=m.optJSONArray("alternatives");if(alts==null||alts.length()<2)toast("Nessuna alternativa salvata")else StudioSheet().setTitle("Risposte alternative").setItems(Array(alts.length()){j->(j+1).toString()+". "+alts.optString(j).take(100)}){_,j->m.put("text",alts.optString(j));persist();render()}.show()}
                 4->StudioSheet().setTitle("Eliminare questo messaggio?").setPositiveButton("Elimina"){_,_->history.remove(i);persist();render()}.show()
                 5->speakText(m.optString("text"))
@@ -856,17 +857,52 @@ class MainActivity : AppCompatActivity() {
             }
         },LinearLayout.LayoutParams(0,dp(54),1f));shell.addView(actions)
     }
+    private fun isGroupChat():Boolean=sessions.optJSONObject(activeSession)?.optBoolean("group",selected.size>1)?: (selected.size>1)
+    private fun castStatus():JSONObject{
+        val session=sessions.optJSONObject(activeSession)?:return JSONObject()
+        return session.optJSONObject("castStatus")?:JSONObject().also{session.put("castStatus",it)}
+    }
+    private fun castEvent(i:Int,state:String,reason:String){
+        if(busy||!isGroupChat())return
+        val name=cards.getJSONObject(i).optString("name")
+        val statuses=castStatus()
+        if(state=="Active"){if(i !in selected&&selected.size>=10){toast("Maximum 10 active characters");return};if(i !in selected)selected.add(i)}
+        else selected.remove(i)
+        statuses.put(i.toString(),JSONObject().put("state",state).put("reason",reason).put("name",name))
+        history.put(JSONObject().put("role","event").put("name","Story event").put("text",name+when(state){"Active"->" joins the scene.";"Deceased"->" has died.";"Absent"->" leaves the scene.";else->" is no longer participating."}+if(reason.isNotBlank())" "+reason else ""))
+        cursor=0;resetDionaeaContext();persist();showChat()
+    }
+    private fun castChange(i:Int,state:String){
+        val reason=EditText(this).apply{hint="Optional story reason";minLines=2}
+        StudioSheet().setTitle(state+" · "+cards.getJSONObject(i).optString("name")).setView(reason).setPositiveButton("Confirm"){_,_->castEvent(i,state,reason.text.toString().trim())}.setNegativeButton("Cancel",null).show()
+    }
     private fun chooseGroup(){
-        if(busy)return
-        val names=Array(cards.length()){cards.getJSONObject(it).optString("name")}
-        val checked=BooleanArray(cards.length()){selected.contains(it)}
-        StudioSheet().setTitle("Scegli partecipanti").setMultiChoiceItems(names,checked){_,i,v->checked[i]=v}.setPositiveButton("Avanti"){_,_->
-            val next=checked.indices.filter{checked[it]}.take(10)
-            if(next.isNotEmpty()){selected=next.toMutableList();StudioSheet().setTitle("Ordine dei turni").setSingleChoiceItems(arrayOf("Naturale","Sequenziale","Casuale","Manuale"),mode){d,i->mode=i;persist();d.dismiss()}.show();persist()}
-        }.setNegativeButton("Annulla",null).show()
+        if(busy||!isGroupChat())return
+        val statuses=castStatus()
+        val names=arrayOf("Turn order")+Array(cards.length()){i->
+            val state=if(i in selected)"Active" else statuses.optJSONObject(i.toString())?.optString("state")?:"Not present"
+            cards.getJSONObject(i).optString("name")+" · "+state
+        }
+        StudioSheet().setTitle("Manage cast").setItems(names){_,j->
+            if(j==0){StudioSheet().setTitle("Turn order").setSingleChoiceItems(arrayOf("Natural","Sequential","Random","Manual"),mode){d,i->mode=i;persist();d.dismiss()}.show()}
+            else{
+                val i=j-1;val state=statuses.optJSONObject(i.toString())?.optString("state")?:""
+                if(i in selected)StudioSheet().setTitle(cards.getJSONObject(i).optString("name")).setItems(arrayOf("Leave scene","Remove from cast","Mark deceased")){_,k->castChange(i,arrayOf("Absent","Removed","Deceased")[k])}.show()
+                else if(state=="Deceased")StudioSheet().setTitle("Restore deceased character?").setPositiveButton("Restore"){_,_->castChange(i,"Active")}.setNegativeButton("Cancel",null).show()
+                else castChange(i,"Active")
+            }
+        }.show()
+    }
+    private fun castContext():String{
+        if(!isGroupChat())return ""
+        val statuses=castStatus()
+        val active=selected.joinToString(", "){cards.getJSONObject(it).optString("name")}
+        val inactive=statuses.keys().asSequence().mapNotNull{k->statuses.optJSONObject(k)}.filter{it.optString("state")!="Active"}.joinToString("\n"){it.optString("name")+": "+it.optString("state")+" "+it.optString("reason").take(150)}
+        return "\nScene participants: "+active+"\nDo not portray absent, removed or deceased characters as currently present.\n"+inactive.take(900)
     }
     private fun generate(user:String?){
-        if(!ready||busy){toast("Carica un modello o attendi l’operazione in corso");return}
+        if(!ready||busy){toast("Load a model or wait for generation");return}
+        if(selected.isEmpty()){toast("No active characters. Add someone using Cast.");return}
         if(user!=null){turnNumber++;history.put(JSONObject().put("role","user").put("name",prefs.getString("userName","You")?:"You").put("text",user));persist();render()}
         val chosen=when(mode){
             0->selected.firstOrNull{user?.contains(cards.getJSONObject(it).optString("name"),true)==true}?:selected[cursor++ % selected.size]
@@ -908,7 +944,7 @@ class MainActivity : AppCompatActivity() {
                     }
                 }
             }
-            val prompt="Roleplay only as "+name+". Do not speak for other participants.\n"+card.optString("description").take(3500)+"\n"+(card.optString("personality")+"\\nCostume: "+card.optString("costume")+"\\nRules: "+card.optString("rulebook")).take(1600)+"\n"+card.optString("scenario").take(1000)+"\n"+relevant.joinToString("\n").take(1200)+"\nMemory: "+(prefs.getString("memory","")?:"").take(800)+"\nUser profile: "+(prefs.getString("userName","You")?:"You")+" "+(prefs.getString("userDescription","")?:"").take(600)+"\nExample dialogue: "+card.optString("mes_example").take(1200)+"\nConversation:\n"+recent+"\nRespond as "+name+"."
+            val prompt="Roleplay only as "+name+". Do not speak for other participants."+castContext()+"\n"+card.optString("description").take(3500)+"\n"+(card.optString("personality")+"\\nCostume: "+card.optString("costume")+"\\nRules: "+card.optString("rulebook")).take(1600)+"\n"+card.optString("scenario").take(1000)+"\n"+relevant.joinToString("\n").take(1200)+"\nMemory: "+(prefs.getString("memory","")?:"").take(800)+"\nUser profile: "+(prefs.getString("userName","You")?:"You")+" "+(prefs.getString("userDescription","")?:"").take(600)+"\nExample dialogue: "+card.optString("mes_example").take(1200)+"\nConversation:\n"+recent+"\nRespond as "+name+"."
             val out=StringBuilder();val started=android.os.SystemClock.elapsedRealtime();lastChunks=0;lastPromptChars=prompt.length+card.optString("post_history_instructions").length
             check(model!=null){"No model loaded"}
             engine.setSystemPrompt(card.optString("system_prompt").ifBlank{"You are a roleplay engine. Follow the selected character definition and respond only as that character."})
@@ -1136,6 +1172,6 @@ class MainActivity : AppCompatActivity() {
         transcript.text=(0 until history.length()).joinToString("\n\n"){val m=history.getJSONObject(it);m.optString("name")+": "+m.optString("text")}+if(extra.isEmpty())"" else "\n\n"+extra
         scroll.post{scroll.fullScroll(View.FOCUS_DOWN)}
     }
-    private fun persist(){if(activeSession in 0 until sessions.length()){sessions.getJSONObject(activeSession).put("history",history).put("selected",JSONArray(selected)).put("memory",prefs.getString("memory",""))};prefs.edit().putString("cards",cards.toString()).putString("history",history.toString()).putString("selected",JSONArray(selected).toString()).putString("sessions",sessions.toString()).putInt("activeSession",activeSession).putInt("mode",mode).apply()}
+    private fun persist(){if(activeSession in 0 until sessions.length()){sessions.getJSONObject(activeSession).put("history",history).put("selected",JSONArray(selected)).put("memory",prefs.getString("memory","")).put("turnMode",mode)};prefs.edit().putString("cards",cards.toString()).putString("history",history.toString()).putString("selected",JSONArray(selected).toString()).putString("sessions",sessions.toString()).putInt("activeSession",activeSession).putInt("mode",mode).apply()}
     override fun onDestroy(){speech?.shutdown();job?.cancel();if(isFinishing && ::engine.isInitialized)engine.destroy();super.onDestroy()}
 }
