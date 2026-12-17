@@ -141,6 +141,7 @@ class MainActivity : AppCompatActivity() {
         private var multi:((android.content.DialogInterface,Int,Boolean)->Unit)?=null
         private var positive:Pair<String,((android.content.DialogInterface,Int)->Unit)?>?=null
         private var negative:Pair<String,((android.content.DialogInterface,Int)->Unit)?>?=null
+        private var neutral:Pair<String,((android.content.DialogInterface,Int)->Unit)?>?=null
         fun setTitle(v:String)=apply{title=v}
         fun setView(v:View)=apply{content=v}
         fun setItems(v:Array<out CharSequence>,cb:(android.content.DialogInterface,Int)->Unit)=apply{labels=v;pick=cb}
@@ -148,6 +149,7 @@ class MainActivity : AppCompatActivity() {
         fun setMultiChoiceItems(v:Array<out CharSequence>,c:BooleanArray,cb:(android.content.DialogInterface,Int,Boolean)->Unit)=apply{labels=v;checks=c;multi=cb}
         fun setPositiveButton(v:String,cb:((android.content.DialogInterface,Int)->Unit)?)=apply{positive=v to cb}
         fun setNegativeButton(v:String,cb:((android.content.DialogInterface,Int)->Unit)?)=apply{negative=v to cb}
+        fun setNeutralButton(v:String,cb:((android.content.DialogInterface,Int)->Unit)?)=apply{neutral=v to cb}
         fun show():android.app.Dialog{
             val d=android.app.Dialog(this@MainActivity)
             d.requestWindowFeature(android.view.Window.FEATURE_NO_TITLE)
@@ -178,6 +180,7 @@ class MainActivity : AppCompatActivity() {
             val bar=LinearLayout(this@MainActivity).apply{setPadding(0,dp(12),0,0)}
             val cancel=negative
             button(bar,cancel?.first?:"Chiudi"){d.dismiss();cancel?.second?.invoke(d,-2)}
+            neutral?.let{action->button(bar,action.first){d.dismiss();action.second?.invoke(d,-3)}}
             positive?.let{action->bar.addView(Button(this@MainActivity).apply{text=action.first;isAllCaps=false;setTextColor(bg);backgroundTintList=ColorStateList.valueOf(accent);setOnClickListener{d.dismiss();action.second?.invoke(d,-1)}},LinearLayout.LayoutParams(0,dp(54),1f))}
             root.addView(bar)
             d.setContentView(root)
@@ -892,20 +895,19 @@ class MainActivity : AppCompatActivity() {
         if(busy||!isGroupChat())return
         val statuses=castStatus()
         val list=column()
-        val container=ScrollView(this).apply{addView(list)}
-        val dialog=StudioSheet().setTitle("Manage cast").setView(container).setNegativeButton("Close",null).create()
+        var dialog:android.app.Dialog?=null
         for(i in 0 until cards.length()){
             val state=if(i in selected)"Active" else statuses.optJSONObject(i.toString())?.optString("state")?:"Not present"
             val row=LinearLayout(this).apply{gravity=Gravity.CENTER_VERTICAL;setPadding(dp(12),dp(8),dp(8),dp(8))}
             row.addView(avatarView(cards.getJSONObject(i),40))
             val info=column().apply{setPadding(dp(10),0,0,0);addView(textView(cards.getJSONObject(i).optString("name"),16f));addView(textView(state,13f,when(state){"Active"->0xffa6e3a1.toInt();"Deceased"->0xfff38ba8.toInt();"Absent"->0xfff9e2af.toInt();else->muted}))}
             row.addView(info,LinearLayout.LayoutParams(0,-2,1f))
-            val menu=textView("⋮",26f,accent).apply{gravity=Gravity.CENTER;contentDescription="Change status of "+cards.getJSONObject(i).optString("name");setOnClickListener{dialog.dismiss();castMemberMenu(i)}}
+            val menu=textView("⋮",26f,accent).apply{gravity=Gravity.CENTER;contentDescription="Change status of "+cards.getJSONObject(i).optString("name");setOnClickListener{dialog?.dismiss();castMemberMenu(i)}}
             row.addView(menu,LinearLayout.LayoutParams(dp(48),dp(48)));list.addView(row)
         }
         val controls=LinearLayout(this)
-        button(controls,"Turn order"){dialog.dismiss();StudioSheet().setTitle("Turn order").setSingleChoiceItems(arrayOf("Natural","Sequential","Random","Manual"),mode){d,i->mode=i;persist();d.dismiss()}.show()}
-        list.addView(controls);dialog.show()
+        button(controls,"Turn order"){dialog?.dismiss();StudioSheet().setTitle("Turn order").setSingleChoiceItems(arrayOf("Natural","Sequential","Random","Manual"),mode){d,i->mode=i;persist();d.dismiss()}.show()}
+        list.addView(controls);dialog=StudioSheet().setTitle("Manage cast").setView(list).setNegativeButton("Close",null).show()
     }
     private fun castContext():String{
         if(!isGroupChat())return ""
