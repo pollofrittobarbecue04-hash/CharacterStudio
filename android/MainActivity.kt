@@ -318,7 +318,7 @@ class MainActivity : AppCompatActivity() {
         pair(tile("♧","Chat di gruppo","Più personaggi",accent){newSession(true)},tile("◇","Personaggi",cards.length().toString()+" nella raccolta",0xffcba6f7.toInt()){showCharacters()})
         pair(tile("▤","Grimorio","Contesto e mondi",0xffa6e3a1.toInt()){loreDialog()},tile("⬡","Modelli GGUF",if(ready)"Modello attivo" else "Inferenza locale",0xfffab387.toInt()){models()})
         addCard(p,card("Memory slots","Save and resume story checkpoints"){memorySlotDialog()})
-        addCard(p,card("Community Library","Characters, rulebooks and lorebooks by creator"){communityLibrary()})
+        addCard(p,card("Community Library","Characters, personas, rulebooks and lorebooks by creator"){communityLibrary()})
         heading(p,"Recent conversations")
         p.addView(textView("Hold a conversation to manage it.",12f,muted))
         if(sessions.length()==0 && history.length()==0)addCard(p,card("Ancora nessuna storia","Inizia una sessione per ritrovarla qui."){newSession(false)})
@@ -576,7 +576,7 @@ class MainActivity : AppCompatActivity() {
         val box=column()
         val name=EditText(this).apply{hint="Creator name"}
         val url=EditText(this).apply{hint="Original profile URL"}
-        val json=EditText(this).apply{hint="Optional collection JSON: characters, rulebooks, lorebooks";minLines=4;maxLines=8}
+        val json=EditText(this).apply{hint="Optional collection JSON: characters, personas, rulebooks, lorebooks";minLines=4;maxLines=8}
         box.addView(name);box.addView(url);box.addView(json)
         StudioSheet().setTitle("Add creator").setView(box).setPositiveButton("Save"){_,_->try{
             val a=if(json.text.isBlank())JSONObject()else JSONObject(json.text.toString())
@@ -593,8 +593,8 @@ class MainActivity : AppCompatActivity() {
         p.addView(avatarView(author,96))
         val link=author.optString("url")
         if(link.isNotBlank())addCard(p,textView(link,14f,accent).apply{setOnClickListener{try{require(Uri.parse(link).scheme in listOf("https","http"));startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW,Uri.parse(link)))}catch(e:Exception){showError(e)}}})
-        val categories=arrayOf("Characters","Rulebooks","Lorebooks")
-        val keys=arrayOf("characters","rulebooks","lorebooks")
+        val categories=arrayOf("Characters","Personas","Rulebooks","Lorebooks")
+        val keys=arrayOf("characters","personas","rulebooks","lorebooks")
         val tabs=LinearLayout(this);categories.forEachIndexed{i,label->button(tabs,if(i==tab)"✓ "+label else label){creatorProfile(index,i)}};p.addView(tabs)
         val items=author.optJSONArray(keys[tab])?:JSONArray()
         heading(p,categories[tab]+" · "+items.length())
@@ -602,13 +602,14 @@ class MainActivity : AppCompatActivity() {
             val raw=items.optJSONObject(j)?:continue
             val item=raw.optJSONObject("data")?:raw
             addCard(p,card(item.optString("name","Untitled"),item.optString("description",item.optString("content")).take(120)){
-                val preview=textView(if(tab==2)(item.optJSONArray("entries")?:JSONArray()).toString(2) else item.optString("description")+"\n"+item.optString("content",item.optString("rulebook")),14f)
+                val preview=textView(if(tab==3)(item.optJSONArray("entries")?:JSONArray()).toString(2) else item.optString("description")+"\n"+item.optString("content",item.optString("rulebook")),14f)
                 StudioSheet().setTitle(item.optString("name","Untitled")).setView(preview).setPositiveButton("Import"){_,_->try{
                     val copy=JSONObject(item.toString()).put("creator",author.optString("name")).put("creator_url",link)
                     when(tab){
                         0->{require(copy.optString("name").isNotBlank());copy.remove("lorebook_id");cards.put(copy);persist();toast("Character imported")}
-                        1->{val rules=copy.optString("content",copy.optString("rulebook"));require(rules.isNotBlank()){"Missing rules"};val names=Array(cards.length()){cards.getJSONObject(it).optString("name")};StudioSheet().setTitle("Apply rulebook to character").setItems(names){_,i->val c=cards.getJSONObject(i);c.put("rulebook",(c.optString("rulebook")+"\n"+rules).trim());persist();toast("Rulebook appended")}.show()}
-                        2->{require(copy.optJSONArray("entries")!=null){"Missing lore entries"};copy.put("id",java.util.UUID.randomUUID().toString());val books=books();books.put(copy);prefs.edit().putString("lorebooks",books.toString()).apply();toast("Lorebook imported")}
+                        1->{require(copy.optString("name").isNotBlank()){"Missing persona name"};val profiles=personas();copy.put("id",java.util.UUID.randomUUID().toString());profiles.put(copy);prefs.edit().putString("personas",profiles.toString()).apply();toast("Persona imported into your identity library")}
+                        2->{val rules=copy.optString("content",copy.optString("rulebook"));require(rules.isNotBlank()){"Missing rules"};val names=Array(cards.length()){cards.getJSONObject(it).optString("name")};StudioSheet().setTitle("Apply rulebook to character").setItems(names){_,i->val c=cards.getJSONObject(i);c.put("rulebook",(c.optString("rulebook")+"\n"+rules).trim());persist();toast("Rulebook appended")}.show()}
+                        3->{require(copy.optJSONArray("entries")!=null){"Missing lore entries"};copy.put("id",java.util.UUID.randomUUID().toString());val books=books();books.put(copy);prefs.edit().putString("lorebooks",books.toString()).apply();toast("Lorebook imported")}
                     }
                 }catch(e:Exception){showError(e)}}.setNegativeButton("Close",null).show()
             })
