@@ -318,6 +318,7 @@ class MainActivity : AppCompatActivity() {
         pair(tile("♧","Chat di gruppo","Più personaggi",accent){newSession(true)},tile("◇","Personaggi",cards.length().toString()+" nella raccolta",0xffcba6f7.toInt()){showCharacters()})
         pair(tile("▤","Grimorio","Contesto e mondi",0xffa6e3a1.toInt()){loreDialog()},tile("⬡","Modelli GGUF",if(ready)"Modello attivo" else "Inferenza locale",0xfffab387.toInt()){models()})
         addCard(p,card("Memory slots","Save and resume story checkpoints"){memorySlotDialog()})
+        addCard(p,card("Community Library","Characters, rulebooks and lorebooks by creator"){communityLibrary()})
         heading(p,"Recent conversations")
         p.addView(textView("Hold a conversation to manage it.",12f,muted))
         if(sessions.length()==0 && history.length()==0)addCard(p,card("Ancora nessuna storia","Inizia una sessione per ritrovarla qui."){newSession(false)})
@@ -556,6 +557,65 @@ class MainActivity : AppCompatActivity() {
         StudioSheet().setTitle("Prestazioni").setView(textView(body,15f)).show()
     }
     private fun toast(value:String){Toast.makeText(this,value,Toast.LENGTH_SHORT).show()}
+    private fun communityAuthors()=JSONArray(prefs.getString("communityAuthors","[]")?:"[]")
+    private fun saveAuthors(a:JSONArray){prefs.edit().putString("communityAuthors",a.toString()).apply()}
+    private fun communityLibrary(){
+        val p=resetPage("community","Community Library",false)
+        addCard(p,card("＋ Add creator","Import a creator collection or create a local profile"){communityImport()})
+        val all=communityAuthors()
+        for(i in 0 until all.length()){
+            val author=all.getJSONObject(i)
+            val row=LinearLayout(this).apply{gravity=Gravity.CENTER_VERTICAL;background=rounded(panel);setPadding(dp(12),dp(10),dp(12),dp(10))}
+            row.addView(avatarView(author,48))
+            val info=column();info.setPadding(dp(12),0,0,0);info.addView(textView(author.optString("name"),17f,accent));info.addView(textView(author.optString("url"),12f,muted));row.addView(info,LinearLayout.LayoutParams(0,-2,1f));row.setOnClickListener{creatorProfile(i)};addCard(p,row)
+        }
+        if(all.length()==0)p.addView(textView("No creator collections imported yet.",14f,muted))
+        addCard(p,card("Back to Home"){showHome()})
+    }
+    private fun communityImport(){
+        val box=column()
+        val name=EditText(this).apply{hint="Creator name"}
+        val url=EditText(this).apply{hint="Original profile URL"}
+        val json=EditText(this).apply{hint="Optional collection JSON: characters, rulebooks, lorebooks";minLines=4;maxLines=8}
+        box.addView(name);box.addView(url);box.addView(json)
+        StudioSheet().setTitle("Add creator").setView(box).setPositiveButton("Save"){_,_->try{
+            val a=if(json.text.isBlank())JSONObject()else JSONObject(json.text.toString())
+            if(name.text.isNotBlank())a.put("name",name.text.toString().trim())
+            if(url.text.isNotBlank())a.put("url",url.text.toString().trim())
+            require(a.optString("name").isNotBlank()){"Creator name required"}
+            val link=a.optString("url");require(link.isBlank()||Uri.parse(link).scheme in listOf("https","http")){"Use an HTTP or HTTPS profile link"}
+            val all=communityAuthors();all.put(a);saveAuthors(all);creatorProfile(all.length()-1)
+        }catch(e:Exception){showError(e)}}.setNegativeButton("Cancel",null).show()
+    }
+    private fun creatorProfile(index:Int,tab:Int=0){
+        val all=communityAuthors();val author=all.optJSONObject(index)?:return
+        val p=resetPage("creator",author.optString("name"),false)
+        p.addView(avatarView(author,96))
+        val link=author.optString("url")
+        if(link.isNotBlank())addCard(p,textView(link,14f,accent).apply{setOnClickListener{try{require(Uri.parse(link).scheme in listOf("https","http"));startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW,Uri.parse(link)))}catch(e:Exception){showError(e)}}})
+        val categories=arrayOf("Characters","Rulebooks","Lorebooks")
+        val keys=arrayOf("characters","rulebooks","lorebooks")
+        val tabs=LinearLayout(this);categories.forEachIndexed{i,label->button(tabs,if(i==tab)"✓ "+label else label){creatorProfile(index,i)}};p.addView(tabs)
+        val items=author.optJSONArray(keys[tab])?:JSONArray()
+        heading(p,categories[tab]+" · "+items.length())
+        for(j in 0 until items.length()){
+            val raw=items.optJSONObject(j)?:continue
+            val item=raw.optJSONObject("data")?:raw
+            addCard(p,card(item.optString("name","Untitled"),item.optString("description",item.optString("content")).take(120)){
+                val preview=textView(if(tab==2)(item.optJSONArray("entries")?:JSONArray()).toString(2) else item.optString("description")+"\n"+item.optString("content",item.optString("rulebook")),14f)
+                StudioSheet().setTitle(item.optString("name","Untitled")).setView(preview).setPositiveButton("Import"){_,_->try{
+                    val copy=JSONObject(item.toString()).put("creator",author.optString("name")).put("creator_url",link)
+                    when(tab){
+                        0->{require(copy.optString("name").isNotBlank());copy.remove("lorebook_id");cards.put(copy);persist();toast("Character imported")}
+                        1->{val rules=copy.optString("content",copy.optString("rulebook"));require(rules.isNotBlank()){"Missing rules"};val names=Array(cards.length()){cards.getJSONObject(it).optString("name")};StudioSheet().setTitle("Apply rulebook to character").setItems(names){_,i->val c=cards.getJSONObject(i);c.put("rulebook",(c.optString("rulebook")+"\n"+rules).trim());persist();toast("Rulebook appended")}.show()}
+                        2->{require(copy.optJSONArray("entries")!=null){"Missing lore entries"};copy.put("id",java.util.UUID.randomUUID().toString());val books=books();books.put(copy);prefs.edit().putString("lorebooks",books.toString()).apply();toast("Lorebook imported")}
+                    }
+                }catch(e:Exception){showError(e)}}.setNegativeButton("Close",null).show()
+            })
+        }
+        if(items.length()==0)p.addView(textView("No items in this collection.",14f,muted))
+        addCard(p,card("Back to Community"){communityLibrary()})
+    }
     private fun showCharacters(){
         val p=resetPage("characters","Personaggi")
         addCard(p,card("＋   Crea personaggio"){editCard(-1)})
@@ -666,10 +726,10 @@ class MainActivity : AppCompatActivity() {
         }.setNegativeButton("Annulla",null).show()
     }
     private val exportBackup=registerForActivityResult(ActivityResultContracts.CreateDocument("application/json")){uri->
-        if(uri!=null)try{persist();val data=JSONObject().put("cards",cards).put("sessions",sessions).put("history",history).put("selected",JSONArray(selected)).put("activeSession",activeSession).put("memory",prefs.getString("memory","")).put("personas",personas()).put("userProfile",JSONObject(prefs.getString("userProfile","{}")?:"{}")).put("lorebooks",books()).put("memorySlots",memorySlots());contentResolver.openOutputStream(uri)!!.bufferedWriter().use{it.write(data.toString())};toast("Backup salvato")}catch(e:Exception){showError(e)}
+        if(uri!=null)try{persist();val data=JSONObject().put("cards",cards).put("sessions",sessions).put("history",history).put("selected",JSONArray(selected)).put("activeSession",activeSession).put("memory",prefs.getString("memory","")).put("personas",personas()).put("userProfile",JSONObject(prefs.getString("userProfile","{}")?:"{}")).put("lorebooks",books()).put("memorySlots",memorySlots()).put("communityAuthors",communityAuthors());contentResolver.openOutputStream(uri)!!.bufferedWriter().use{it.write(data.toString())};toast("Backup salvato")}catch(e:Exception){showError(e)}
     }
     private val importBackup=registerForActivityResult(ActivityResultContracts.OpenDocument()){uri->
-        if(uri!=null)try{val d=JSONObject(contentResolver.openInputStream(uri)!!.bufferedReader().use{it.readText()});val restored=d.getJSONArray("cards");require(restored.length()>0);cards=restored;sessions=d.optJSONArray("sessions")?:JSONArray();history=d.optJSONArray("history")?:JSONArray();val ids=d.optJSONArray("selected")?:JSONArray().put(0);selected=(0 until ids.length()).map{ids.getInt(it)}.filter{it in 0 until cards.length()}.toMutableList();if(selected.isEmpty())selected.add(0);activeSession=d.optInt("activeSession",-1);prefs.edit().putString("memory",d.optString("memory")).apply();d.optJSONArray("personas")?.let{prefs.edit().putString("personas",it.toString()).apply()};d.optJSONArray("lorebooks")?.let{prefs.edit().putString("lorebooks",it.toString()).apply()};d.optJSONObject("userProfile")?.let{activatePersona(it)};saveSlots(d.optJSONArray("memorySlots")?:JSONArray());persist();showHome();toast("Backup restored")}catch(e:Exception){showError(e)}
+        if(uri!=null)try{val d=JSONObject(contentResolver.openInputStream(uri)!!.bufferedReader().use{it.readText()});val restored=d.getJSONArray("cards");require(restored.length()>0);cards=restored;sessions=d.optJSONArray("sessions")?:JSONArray();history=d.optJSONArray("history")?:JSONArray();val ids=d.optJSONArray("selected")?:JSONArray().put(0);selected=(0 until ids.length()).map{ids.getInt(it)}.filter{it in 0 until cards.length()}.toMutableList();if(selected.isEmpty())selected.add(0);activeSession=d.optInt("activeSession",-1);prefs.edit().putString("memory",d.optString("memory")).apply();d.optJSONArray("personas")?.let{prefs.edit().putString("personas",it.toString()).apply()};d.optJSONArray("lorebooks")?.let{prefs.edit().putString("lorebooks",it.toString()).apply()};d.optJSONObject("userProfile")?.let{activatePersona(it)};saveSlots(d.optJSONArray("memorySlots")?:JSONArray());saveAuthors(d.optJSONArray("communityAuthors")?:JSONArray());persist();showHome();toast("Backup restored")}catch(e:Exception){showError(e)}
     }
     private fun backupDialog(){
         StudioSheet().setTitle("Backup").setItems(arrayOf("Esporta backup JSON","Ripristina backup (sostituisce i dati)")){_,i->if(i==0)exportBackup.launch("CharacterStudio-backup.json")else importBackup.launch(arrayOf("*/*"))}.show()
