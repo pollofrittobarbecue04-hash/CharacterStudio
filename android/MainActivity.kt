@@ -609,16 +609,21 @@ class MainActivity : AppCompatActivity() {
             cards.put(card);persist();editCard(cards.length()-1)
         }catch(e:Exception){showError(e)}}.setNegativeButton("Cancel",null).show()
     }
-    private fun saveAuthors(a:JSONArray){prefs.edit().putString("communityAuthors",a.toString()).apply()}
+    private fun saveAuthors(a:JSONArray){val local=JSONArray();val ids=(0 until catalog.length()).map{catalog.getJSONObject(it).optString("id")}.toSet();for(i in 0 until a.length()){val item=a.getJSONObject(i);if(item.optString("id") !in ids)local.put(item)};prefs.edit().putString("communityAuthors",local.toString()).apply()}
+    private var showDraftCatalog=false
     private fun communityLibrary(){
         val p=resetPage("community","Community Library",false)
         addCard(p,card("＋ Add creator","Import a creator collection or create a local profile"){communityImport()})
         val all=communityAuthors()
-        for(i in 0 until all.length()){
+        val draftCount=(0 until all.length()).map{all.getJSONObject(it)}.filter{it.optString("quality")=="draft"}.sumOf{it.optJSONArray("characters")?.length()?:0}
+        addCard(p,card(if(showDraftCatalog)"Hide draft archive" else "Show draft archive ("+draftCount+")","Short profiles, not part of the expanded collection"){showDraftCatalog=!showDraftCatalog;communityLibrary()})
+        val order=(0 until all.length()).sortedBy{when(all.getJSONObject(it).optString("quality")){"reference"->0;"expanded"->1;"draft"->3;else->2}}
+        for(i in order){
             val author=all.getJSONObject(i)
+            if(author.optString("quality")=="draft"&&!showDraftCatalog)continue
             val row=LinearLayout(this).apply{gravity=Gravity.CENTER_VERTICAL;background=rounded(panel);setPadding(dp(12),dp(10),dp(12),dp(10))}
             row.addView(avatarView(author,48))
-            val info=column();info.setPadding(dp(12),0,0,0);info.addView(textView(author.optString("name"),17f,accent));info.addView(textView(author.optString("url"),12f,muted));row.addView(info,LinearLayout.LayoutParams(0,-2,1f));row.setOnClickListener{creatorProfile(i)};addCard(p,row)
+            val info=column();info.setPadding(dp(12),0,0,0);info.addView(textView(author.optString("name"),17f,accent));info.addView(textView((author.optJSONArray("characters")?.length()?:0).toString()+" characters · "+author.optString("quality","community"),12f,muted));row.addView(info,LinearLayout.LayoutParams(0,-2,1f));row.setOnClickListener{creatorProfile(i)};addCard(p,row)
         }
         if(all.length()==0)p.addView(textView("No creator collections imported yet.",14f,muted))
         addCard(p,card("Back to Home"){showHome()})
@@ -650,15 +655,24 @@ class MainActivity : AppCompatActivity() {
         val tabs=LinearLayout(this);categories.forEachIndexed{i,label->button(tabs,if(i==tab)"✓ "+label else label){creatorProfile(index,i)}};p.addView(tabs)
         val items=author.optJSONArray(keys[tab])?:JSONArray()
         heading(p,categories[tab]+" · "+items.length())
+        if(tab==0&&items.length()>0)addCard(p,card("Import all ("+items.length()+")","Existing characters are kept unchanged"){
+            var added=0
+            for(j in 0 until items.length()){
+                val raw=items.optJSONObject(j)?:continue;val item=raw.optJSONObject("data")?:raw;val name=item.optString("name")
+                if(name.isBlank()||(0 until cards.length()).any{cards.getJSONObject(it).optString("name").equals(name,true)})continue
+                val copy=JSONObject(item.toString()).put("creator",item.optString("creator").ifBlank{author.optString("name")}).put("creator_url",link);copy.remove("lorebook_id");cards.put(copy);added++
+            }
+            persist();toast("Imported "+added+"; skipped existing "+(items.length()-added))
+        })
         for(j in 0 until items.length()){
             val raw=items.optJSONObject(j)?:continue
             val item=raw.optJSONObject("data")?:raw
             addCard(p,card(item.optString("name","Untitled"),item.optString("description",item.optString("content")).take(120)){
-                val preview=ScrollView(this).apply{addView(textView(if(tab==3)(item.optJSONArray("entries")?:JSONArray()).toString(2) else listOf("description","personality","scenario","rulebook","mes_example","content").map{item.optString(it)}.filter{it.isNotBlank()}.joinToString("\n\n"),14f))}
+                val preview=textView(if(tab==3)(item.optJSONArray("entries")?:JSONArray()).toString(2) else listOf("description","personality","scenario","rulebook","mes_example","content").map{item.optString(it)}.filter{it.isNotBlank()}.joinToString("\n\n"),14f)
                 StudioSheet().setTitle(item.optString("name","Untitled")).setView(preview).setPositiveButton("Import"){_,_->try{
                     val copy=JSONObject(item.toString()).put("creator",item.optString("creator").ifBlank{author.optString("name")}).put("creator_url",link)
                     when(tab){
-                        0->{require(copy.optString("name").isNotBlank());copy.remove("lorebook_id");cards.put(copy);persist();toast("Character imported")}
+                        0->{require(copy.optString("name").isNotBlank());copy.remove("lorebook_id");val existing=(0 until cards.length()).firstOrNull{cards.getJSONObject(it).optString("name").equals(copy.optString("name"),true)};if(existing==null){cards.put(copy);persist();toast("Character imported")}else{StudioSheet().setTitle("Character already exists").setItems(arrayOf("Keep existing character","Import as separate copy","Replace existing definition (keep portrait)")){_,choice->when(choice){1->{cards.put(copy);persist();toast("Separate copy imported")};2->{val old=cards.getJSONObject(existing);for(key in listOf("avatar_data","avatar_builtin"))if(old.has(key)&&!copy.has(key))copy.put(key,old.get(key));cards.put(existing,copy);persist();toast("Character updated")}}}.show()}}
                         1->{require(copy.optString("name").isNotBlank()){"Missing persona name"};val profiles=personas();copy.put("id",java.util.UUID.randomUUID().toString());profiles.put(copy);prefs.edit().putString("personas",profiles.toString()).apply();toast("Persona imported into your identity library")}
                         2->{val rules=copy.optString("content",copy.optString("rulebook"));require(rules.isNotBlank()){"Missing rules"};val names=Array(cards.length()){cards.getJSONObject(it).optString("name")};StudioSheet().setTitle("Apply rulebook to character").setItems(names){_,i->val c=cards.getJSONObject(i);c.put("rulebook",(c.optString("rulebook")+"\n"+rules).trim());persist();toast("Rulebook appended")}.show()}
                         3->{require(copy.optJSONArray("entries")!=null){"Missing lore entries"};copy.put("id",java.util.UUID.randomUUID().toString());val books=books();books.put(copy);prefs.edit().putString("lorebooks",books.toString()).apply();toast("Lorebook imported")}
@@ -1083,8 +1097,20 @@ class MainActivity : AppCompatActivity() {
                 if(used+b.length+2<=exampleBudget){chosen.add(b);used+=b.length+2}
             }
             val examples=if(chosen.isEmpty())sample.take(exampleBudget)else chosen.joinToString("\n\n")
-            val definitionBudget=prefs.getInt("characterDefinitionBudget",5600).coerceIn(2500,10000)
-            val prompt="Roleplay only as "+name+". Do not speak for other participants."+castContext()+"\n"+card.optString("description").take(definitionBudget)+"\n"+(card.optString("personality")+"\nCostume: "+card.optString("costume")+"\nRules: "+card.optString("rulebook")).take(2400)+"\n"+card.optString("scenario").take(1000)+"\n"+relevant.joinToString("\n").take(1200)+"\nMemory: "+(prefs.getString("memory","")?:"").take(800)+"\nUser profile: "+(prefs.getString("userName","You")?:"You")+" "+(prefs.getString("userDescription","")?:"").take(600)+"\nExample dialogue: "+examples+"\nConversation:\n"+recent+"\nRespond as "+name+"."
+            val definitionBudget=prefs.getInt("characterDefinitionBudget",8000).coerceIn(2500,10000)
+            val fullDefinition=card.optString("description")
+            val definitionText=if(fullDefinition.length<=definitionBudget)fullDefinition else {
+                val ruleStart=fullDefinition.lastIndexOf("Roleplay rules:",ignoreCase=true)
+                val rules=if(ruleStart>=0)fullDefinition.substring(ruleStart).take(1000)else ""
+                val body=if(ruleStart>=0)fullDefinition.substring(0,ruleStart)else fullDefinition
+                val budget=(definitionBudget-rules.length-2).coerceAtLeast(0)
+                val paragraphs=body.split(Regex("\\n[ \\t]*\\n"));val selected=mutableListOf<String>();var consumed=0
+                val priority=paragraphs.withIndex().sortedBy{(i,part)->when{ i==0->0;part.startsWith("Personality:",true)||part.startsWith("Psychology:",true)||part.startsWith("Speech:",true)||part.startsWith("Contradictions:",true)->1;else->2 }}
+                for((i,part) in priority){if(consumed+part.length+2<=budget){selected.add(i.toString());consumed+=part.length+2}}
+                val chosenParagraphs=selected.map{it.toInt()}.sorted().map{paragraphs[it]}
+                (chosenParagraphs.joinToString("\n\n")+"\n\n"+rules).trim().take(definitionBudget)
+            }
+            val prompt="Roleplay only as "+name+". Do not speak for other participants."+castContext()+"\n"+definitionText+"\n"+(card.optString("personality")+"\nCostume: "+card.optString("costume")+"\nRules: "+card.optString("rulebook")).take(2400)+"\n"+card.optString("scenario").take(1000)+"\n"+relevant.joinToString("\n").take(1200)+"\nMemory: "+(prefs.getString("memory","")?:"").take(800)+"\nUser profile: "+(prefs.getString("userName","You")?:"You")+" "+(prefs.getString("userDescription","")?:"").take(600)+"\nExample dialogue: "+examples+"\nConversation:\n"+recent+"\nRespond as "+name+"."
             val out=StringBuilder();val started=android.os.SystemClock.elapsedRealtime();lastChunks=0;lastPromptChars=prompt.length+card.optString("post_history_instructions").length
             check(model!=null){"No model loaded"}
             engine.setSystemPrompt(card.optString("system_prompt").ifBlank{"You are a roleplay engine. Follow the selected character definition and respond only as that character."})
@@ -1100,7 +1126,7 @@ class MainActivity : AppCompatActivity() {
         val box=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL}
         val turns=EditText(this).apply{hint="Risposte per turno (1-5)";inputType=2;setText(autoTurns.toString())}
         val tokens=EditText(this).apply{hint="Token massimi (64-512)";inputType=2;setText(maxTokens.toString())}
-        val definition=EditText(this).apply{inputType=2;setText(prefs.getInt("characterDefinitionBudget",5600).toString())}
+        val definition=EditText(this).apply{inputType=2;setText(prefs.getInt("characterDefinitionBudget",8000).toString())}
         val examples=EditText(this).apply{inputType=2;setText(prefs.getInt("characterExampleBudget",2400).toString())}
         box.addView(TextView(this).apply{text="Risposte del gruppo per messaggio"});box.addView(turns)
         box.addView(TextView(this).apply{text="Token massimi per risposta"});box.addView(tokens)
@@ -1109,7 +1135,7 @@ class MainActivity : AppCompatActivity() {
         StudioSheet().setTitle("Parametri di generazione").setView(box).setPositiveButton("Salva"){_,_->
             autoTurns=(turns.text.toString().toIntOrNull()?:1).coerceIn(1,5)
             maxTokens=(tokens.text.toString().toIntOrNull()?:256).coerceIn(64,512)
-            prefs.edit().putInt("autoTurns",autoTurns).putInt("maxTokens",maxTokens).putInt("characterDefinitionBudget",(definition.text.toString().toIntOrNull()?:5600).coerceIn(2500,10000)).putInt("characterExampleBudget",(examples.text.toString().toIntOrNull()?:2400).coerceIn(600,6000)).apply()
+            prefs.edit().putInt("autoTurns",autoTurns).putInt("maxTokens",maxTokens).putInt("characterDefinitionBudget",(definition.text.toString().toIntOrNull()?:8000).coerceIn(2500,10000)).putInt("characterExampleBudget",(examples.text.toString().toIntOrNull()?:2400).coerceIn(600,6000)).apply()
         }.setNegativeButton("Annulla",null).show()
     }
     private fun memorySlots()=JSONArray(prefs.getString("memorySlots","[]")?:"[]")
