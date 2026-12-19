@@ -26,6 +26,8 @@ jobs:
         run: |
           app=upstream/examples/llama.android/app
           cp android/MainActivity.kt "$app/src/main/java/com/example/llama/MainActivity.kt"
+          mkdir -p "$app/src/main/assets"
+          cp android/assets/*.json "$app/src/main/assets/"
           engine=upstream/examples/llama.android/lib/src/main/java/com/arm/aichat/internal/InferenceEngineImpl.kt
           sed -i '/check(_readyForSystemPrompt) {/d' "$engine"
           sed -i 's/com.example.llama.aichat/com.characterstudio.local/g; s/isMinifyEnabled = true/isMinifyEnabled = false/g; s/isShrinkResources = true/isShrinkResources = false/g' "$app/build.gradle.kts"
