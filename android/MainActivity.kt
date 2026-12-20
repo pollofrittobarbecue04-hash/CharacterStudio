@@ -1368,12 +1368,14 @@ class MainActivity : AppCompatActivity() {
         val currentDelta=(android.os.Debug.getPss()*1024L-unloadedPssBytes).coerceAtLeast(0L)
         val reclaim=if(ready&&model!=null&&unloadedPssBytes>0)minOf(maxOf(currentDelta,loadedPssDeltaBytes).toDouble(),model!!.length()*1.20+0.25*gib)*0.75 else 0.0
         val reserve=maxOf(mem.threshold.toDouble(),0.25*gib)
-        val budget=minOf((mem.availMem+reclaim-reserve).coerceAtLeast(0.0),mem.totalMem*0.85)
+        val availableBudget=minOf((mem.availMem+reclaim-reserve).coerceAtLeast(0.0),mem.totalMem*0.85)
+        // Hardware target is a planning heuristic, independent of temporary memory pressure.
+        val budget=mem.totalMem*0.60
         fun estimatedRam(bytes:Long):Double=if(bytes<=0)Double.NaN else bytes*1.10+maxOf(0.45*gib,bytes*0.15)
         fun bytesLabel(bytes:Double)=if(bytes.isFinite())String.format(java.util.Locale.ITALY,"%.2f GB",bytes/1e9)else "—"
         fun gb(n:Long)=String.format(java.util.Locale.ITALY,"%.2f GB",n/1e9)
         val chip=if(android.os.Build.VERSION.SDK_INT>=31)android.os.Build.SOC_MODEL else android.os.Build.HARDWARE
-        addCard(p,card("Analisi del dispositivo",chip+" · "+cores+" core disponibili\nRAM libera: "+gb(mem.availMem)+" / "+gb(mem.totalMem)+"\nRAM recuperabile stimata: "+bytesLabel(reclaim)+"\nMargine Android: "+bytesLabel(reserve)+"\nSpazio libero: "+gb(storage)+"\nBudget RAM stimato: "+bytesLabel(budget)+"\nPesi + cache/contesto + motore · stima, non benchmark"){toast("La memoria necessaria dipende anche dal contesto e dal motore di inferenza")})
+        addCard(p,card("Analisi del dispositivo",chip+" · "+cores+" core disponibili\nRAM libera: "+gb(mem.availMem)+" / "+gb(mem.totalMem)+"\nRAM recuperabile stimata: "+bytesLabel(reclaim)+"\nMargine Android: "+bytesLabel(reserve)+"\nSpazio libero: "+gb(storage)+"\nBudget hardware (60% RAM): "+bytesLabel(budget)+"\nBudget disponibile ora: "+bytesLabel(availableBudget)+"\nCompatibilità teorica e disponibilità attuale sono stime, non benchmark"){toast("La memoria necessaria dipende anche dal contesto e dal motore di inferenza")})
         val loading=textView("Caricamento dei file…",14f,muted);p.addView(loading)
         lifecycleScope.launch{
             try{
@@ -1394,12 +1396,15 @@ class MainActivity : AppCompatActivity() {
                     val name=item.optString("rfilename");val size=item.optLong("size",0);val q=quant(name)
                     val quality=when{q.startsWith("Q2")||q.startsWith("IQ2")->"Qualità ridotta";q.startsWith("Q3")||q.startsWith("IQ3")->"Qualità discreta";q.startsWith("Q4")||q.startsWith("IQ4")->"Buon equilibrio";q.startsWith("Q5")->"Qualità superiore";q.startsWith("Q6")||q.startsWith("Q8")||q=="F16"||q=="BF16"->"Alta qualità, più memoria";else->"Prestazioni non stimate"}
                     val percent=usage(item)
+                    val currentPercent=if(availableBudget>0&&size>0)estimatedRam(size)/availableBudget*100 else Double.NaN
+                    val currentOk=currentPercent.isFinite()&&currentPercent<=100
+                    val currentLabel=when{size<=0->"Disponibilità attuale: ignota";availableBudget<=0->"Disponibilità attuale: budget esaurito";else->"Disponibilità attuale: "+String.format(java.util.Locale.ITALY,"%.0f%%",currentPercent)+(if(currentOk)" · entro il budget" else " · RAM insufficiente stimata")}
                     val best=item===recommended
                     val diskOk=size>0&&size+200000000L<storage
                     val symbol=when{size<=0->"?";!diskOk->"↑";!percent.isFinite()->"↑";percent in 70.0..80.0->"✓";percent<70->"↓";else->"↑"}
                     val tint=when{symbol=="✓"->0xffa6e3a1.toInt();!diskOk||!percent.isFinite()->0xfffab387.toInt();percent>100->0xfff38ba8.toInt();symbol=="↑"->0xfffab387.toInt();symbol=="↓"->accent;else->muted}
                     val pct=if(percent.isFinite())String.format(java.util.Locale.ITALY,"%.0f%%",percent)else "—"
-                    val hint=when{size<=0->"Dimensione ignota";!diskOk->"Spazio insufficiente";!percent.isFinite()->"Budget RAM insufficiente";percent>100->"Supera il budget RAM stimato";best->"Consigliato · più vicino al 75%";percent in 70.0..80.0->"Consigliato · fascia ideale";percent<70->"Puoi salire di qualità";else->"Utilizzabile stimato · margine ridotto"}
+                    val hint=when{size<=0->"Dimensione ignota";!diskOk->"Spazio insufficiente";!percent.isFinite()->"Budget RAM insufficiente";percent>100->"Hardware · oltre il budget teorico";best->"Hardware · consigliato (vicino al 75%)";percent in 70.0..80.0->"Hardware · fascia ideale";percent<70->"Hardware · puoi salire di qualità";else->"Hardware · margine ridotto"}
                     val tile=LinearLayout(this@MainActivity).apply{
                         gravity=Gravity.CENTER_VERTICAL;setPadding(dp(14),dp(14),dp(14),dp(14))
                         background=rounded(if(best)0xff294c63.toInt() else panel,20).apply{if(best)setStroke(dp(2),tint)}
@@ -1407,9 +1412,10 @@ class MainActivity : AppCompatActivity() {
                         details.addView(textView(name,15f,accent).apply{setTypeface(null,1)})
                         details.addView(textView((if(size>0)"File: "+gb(size)+" · RAM stimata: "+bytesLabel(estimatedRam(size))+"\n" else "")+quality,12f,muted))
                         details.addView(textView(hint,12f,tint))
+                        details.addView(textView(currentLabel,12f,if(size<=0)muted else if(currentOk)0xffa6e3a1.toInt() else 0xfff38ba8.toInt()).apply{setPadding(0,dp(5),0,0)})
                         addView(details,LinearLayout.LayoutParams(0,-2,1f))
                         addView(textView(symbol+" "+pct,19f,tint).apply{setTypeface(null,1);setPadding(dp(10),0,0,0)},LinearLayout.LayoutParams(-2,-2))
-                        setOnClickListener{if(size>0&&!diskOk)toast("Spazio libero insufficiente")else if(percent.isFinite()&&percent>100)StudioSheet().setTitle("RAM stimata insufficiente").setView(textView("Il modello supera il budget di sicurezza. Potrebbe non avviarsi o chiudere l’app.",14f)).setPositiveButton("Scarica comunque"){_,_->downloadDialog("https://huggingface.co/"+id+"/resolve/main/"+name)}.setNegativeButton("Annulla",null).show()else downloadDialog("https://huggingface.co/"+id+"/resolve/main/"+name)}
+                        setOnClickListener{if(size>0&&!diskOk)toast("Spazio libero insufficiente")else if(size>0&&(!currentOk||(percent.isFinite()&&percent>100)))StudioSheet().setTitle("Attenzione alla RAM").setView(textView("Il modello supera "+(if(percent.isFinite()&&percent>100)"il budget hardware teorico" else "la memoria disponibile al momento")+". Il download è possibile, ma il caricamento potrebbe fallire. Chiudi altre app prima di caricarlo.",14f)).setPositiveButton("Scarica comunque"){_,_->downloadDialog("https://huggingface.co/"+id+"/resolve/main/"+name)}.setNegativeButton("Annulla",null).show()else downloadDialog("https://huggingface.co/"+id+"/resolve/main/"+name)}
                     }
                     addCard(p,tile)
                 }
