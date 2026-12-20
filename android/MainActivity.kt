@@ -118,6 +118,7 @@ class MainActivity : AppCompatActivity() {
         }
         androidx.core.view.ViewCompat.requestApplyInsets(shell)
         shell.isFocusableInTouchMode=true
+        restoreTransfers()
         showHome()
         lifecycleScope.launch {
             try {
@@ -282,7 +283,7 @@ class MainActivity : AppCompatActivity() {
     private fun resetPage(which:String,title:String,nav:Boolean=true):LinearLayout{
         screen=which;shell.removeAllViews()
         val header=LinearLayout(this).apply{gravity=Gravity.CENTER_VERTICAL}
-        if(which=="chat"||which=="characters"||which=="editor"||which=="models"||which=="hf"||which=="weights"||which=="lore"){header.addView(textView("‹",32f,accent).apply{gravity=Gravity.CENTER;setOnClickListener{when(which){"editor"->showCharacters();"hf"->models();"weights"->searchModels();else->showHome()}}},LinearLayout.LayoutParams(dp(48),dp(48)))}
+        if(which=="downloads"||which=="chat"||which=="characters"||which=="editor"||which=="models"||which=="hf"||which=="weights"||which=="lore"){header.addView(textView("‹",32f,accent).apply{gravity=Gravity.CENTER;setOnClickListener{when(which){"downloads"->leaveDownloads();"editor"->showCharacters();"hf"->models();"weights"->searchModels();else->showHome()}}},LinearLayout.LayoutParams(dp(48),dp(48)))}
         header.addView(textView(title,22f).apply{setTypeface(null,1)},LinearLayout.LayoutParams(0,-2,3f))
         shell.addView(header)
         status=textView(statusMessage,12f,muted).apply{setPadding(0,dp(5),0,dp(10));visibility=if(which=="editor"||which=="characters")View.GONE else View.VISIBLE};shell.addView(status)
@@ -293,6 +294,12 @@ class MainActivity : AppCompatActivity() {
             button(bar,if(which=="home")"● Home" else "Home"){showHome()}
             button(bar,if(which=="settings")"● Impostazioni" else "Impostazioni"){showSettings()}
             shell.addView(bar)}
+        if(which=="weights"||which=="hf"||which=="models"||which=="home"){
+            val downloadBar=LinearLayout(this).apply{gravity=Gravity.START}
+            val downloadButton=Button(this).apply{text="↓ Download";isAllCaps=false;setTextColor(accent);backgroundTintList=ColorStateList.valueOf(panel);setOnClickListener{openDownloads()}}
+            downloadBar.addView(downloadButton,LinearLayout.LayoutParams(dp(140),dp(48)))
+            shell.addView(downloadBar)
+        }
         return page
     }
     private fun showHome(){
@@ -900,25 +907,176 @@ class MainActivity : AppCompatActivity() {
         addCard(p,card("Esplora Hugging Face","Cerca repository e quantizzazioni GGUF"){searchModels()})
         addCard(p,card("URL diretto","Scarica da un collegamento GGUF"){downloadDialog()})
     }
+    private data class ModelTransfer(val url:String,val name:String,val targetMode:Int,var total:Long=0,var done:Long=0,var state:String="In coda",var error:String="",var validator:String="",var speed:Double=0.0)
+    private val transfers=mutableListOf<ModelTransfer>()
+    private var transferJob:Job?=null
+    private var currentTransfer:ModelTransfer?=null
+    private var transferConnection:HttpURLConnection?=null
+    private var downloadsReturn="models"
+    private var lastWeightsId=""
+    private var downloadRefresh:Job?=null
+    private fun saveTransfers(){
+        val arr=JSONArray()
+        transfers.forEach{t->arr.put(JSONObject().put("url",t.url).put("name",t.name).put("mode",t.targetMode).put("total",t.total).put("done",t.done).put("state",t.state).put("error",t.error).put("validator",t.validator))}
+        prefs.edit().putString("modelTransfers",arr.toString()).apply()
+    }
+    private fun restoreTransfers(){
+        try{
+            val arr=JSONArray(prefs.getString("modelTransfers","[]")?:"[]")
+            for(i in 0 until arr.length()){
+                val o=arr.getJSONObject(i);val url=o.optString("url");val name=File(o.optString("name")).name
+                if(name.isBlank()||!name.endsWith(".gguf",true))continue
+                val t=ModelTransfer(url,name,o.optInt("mode",-1),o.optLong("total"),o.optLong("done"),o.optString("state"),o.optString("error"),o.optString("validator"))
+                if(t.state=="Download"||t.state=="In coda"||t.state=="Riconnessione")t.state="In pausa"
+                transfers.add(t)
+            }
+        }catch(_:Exception){}
+    }
+    private fun transferPart(t:ModelTransfer)=File(modelDir(),t.name+".download.partial")
+    private fun transferFormat(n:Long)=String.format(java.util.Locale.ITALY,"%.2f GB",n/1e9)
+    private fun openDownloads(){
+        if(screen!="downloads")downloadsReturn=screen
+        showDownloads()
+    }
+    private fun leaveDownloads(){
+        when(downloadsReturn){"weights"->if(lastWeightsId.isNotBlank())listWeights(lastWeightsId)else searchModels();"hf"->searchModels();"home"->showHome();"chat"->showChat();else->models()}
+    }
+    private fun showDownloads(){
+        downloadRefresh?.cancel()
+        val p=resetPage("downloads","Download",false)
+        val summary=textView("",14f,accent);p.addView(summary)
+        val graph=object:View(this){
+            private val paint=android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
+            override fun onDraw(canvas:android.graphics.Canvas){
+                super.onDraw(canvas);val w=width.toFloat();val h=height.toFloat()
+                paint.color=0xff40556d.toInt();paint.strokeWidth=1f
+                for(i in 1..3)canvas.drawLine(0f,h*i/4,w,h*i/4,paint)
+                val values=downloadSamples.toList();if(values.size<2)return
+                val max=values.maxOrNull()?.coerceAtLeast(1.0)?:1.0
+                paint.color=accent;paint.strokeWidth=dp(2).toFloat()
+                for(i in 1 until values.size){val x1=w*(i-1)/59;val x2=w*i/59;canvas.drawLine(x1,h-(values[i-1]/max*h).toFloat(),x2,h-(values[i]/max*h).toFloat(),paint)}
+            }
+        }
+        graph.background=rounded(panel,12);p.addView(graph,LinearLayout.LayoutParams(-1,dp(100)))
+        val rows=mutableListOf<Triple<ModelTransfer,TextView,ProgressBar>>()
+        heading(p,"Trasferimenti")
+        if(transfers.isEmpty())addCard(p,card("Nessun download","Cerca un modello GGUF"){searchModels()})
+        transfers.asReversed().forEach{t->
+            val box=column().apply{background=rounded(panel,16);setPadding(dp(14),dp(14),dp(14),dp(14))}
+            box.addView(textView(t.name,15f,accent).apply{setTypeface(null,1)})
+            val info=textView("",13f,muted);box.addView(info)
+            val bar=ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal).apply{max=1000;progressTintList=ColorStateList.valueOf(accent)}
+            box.addView(bar,LinearLayout.LayoutParams(-1,dp(12)));rows.add(Triple(t,info,bar))
+            val actions=LinearLayout(this)
+            button(actions,"Pausa"){if(t.state=="Download"||t.state=="Riconnessione"||t.state=="In coda"){t.state="In pausa";if(currentTransfer===t){transferJob?.cancel();transferConnection?.disconnect()};saveTransfers()}}
+            button(actions,"Riprendi"){if(t.state=="Completato"){val file=findModel(t.name);if(file!=null&&!busy&&!initializing)perform{activate(file);if(t.targetMode in 0..2)assignDionaea(t.targetMode,file)}else toast("Modello non disponibile o motore occupato")}else if(t.state!="Download"&&t.state!="Riconnessione"){t.state="In coda";t.error="";saveTransfers();startNextTransfer()}}
+            button(actions,"Rimuovi"){StudioSheet().setTitle("Rimuovere il download?").setPositiveButton("Rimuovi"){_,_->if(currentTransfer===t){toast("Metti in pausa e attendi l'arresto");return@setPositiveButton};transferPart(t).delete();transfers.remove(t);saveTransfers();showDownloads()}.setNegativeButton("Annulla",null).show()}
+            box.addView(actions);addCard(p,box)
+        }
+        downloadRefresh=lifecycleScope.launch{
+            while(screen=="downloads"){
+                val running=transfers.filter{it.state=="Download"}.sumOf{it.speed}
+                summary.text=String.format(java.util.Locale.ITALY,"Rete: %.2f MB/s · %d in coda · %d completati",running/1e6,transfers.count{it.state=="In coda"},transfers.count{it.state=="Completato"})
+                graph.invalidate()
+                rows.forEach{(t,info,bar)->
+                    val pct=if(t.total>0)(100.0*t.done/t.total).coerceIn(0.0,100.0)else 0.0
+                    val remaining=if(t.speed>0&&t.total>t.done)" · "+((t.total-t.done)/t.speed/60).toInt()+" min circa" else ""
+                    info.text=t.state+" · "+transferFormat(t.done)+(if(t.total>0)" / "+transferFormat(t.total)+" · "+pct.toInt()+"%" else "")+remaining+(if(t.state=="Completato")" · Riprendi per caricare" else "")+(if(t.error.isNotBlank())"\n"+t.error else "")
+                    bar.isIndeterminate=t.total<=0&&t.state=="Download";bar.progress=(pct*10).toInt()
+                }
+                delay(500)
+            }
+        }
+    }
+    private val downloadSamples=mutableListOf<Double>()
+    private fun enqueueTransfer(address:String,targetMode:Int){
+        try{
+            val url=URL(address);require(url.protocol=="https"&&url.host=="huggingface.co"&&url.path.contains("/resolve/")&&url.path.endsWith(".gguf",true)){"Use a direct Hugging Face GGUF resolve URL"}
+            val name=File(url.path).name
+            val existing=findModel(name)
+            if(existing!=null){
+                if(!busy&&!initializing)perform{activate(existing);if(targetMode in 0..2){assignDionaea(targetMode,existing);showChat()}}
+                else toast("Modello già scaricato")
+                return
+            }
+            val old=transfers.firstOrNull{it.name==name}
+            if(old!=null){if(old.url!=address){toast("Esiste già un trasferimento con questo nome");openDownloads();return};if(old.state!="Download"&&old.state!="Riconnessione"){old.state="In coda";old.error=""}}
+            else transfers.add(ModelTransfer(address,name,targetMode))
+            saveTransfers();openDownloads();startNextTransfer()
+        }catch(e:Exception){showError(e)}
+    }
+    private fun startNextTransfer(){
+        if(transferJob?.isActive==true||currentTransfer!=null||!sharedAccess())return
+        val t=transfers.firstOrNull{it.state=="In coda"}?:return
+        currentTransfer=t
+        transferJob=lifecycleScope.launch{
+            try{
+                var failures=0
+                while(true){
+                    t.state="Download";t.error="";saveTransfers()
+                    try{runTransfer(t);t.state="Completato";t.error="";saveTransfers();break}
+                    catch(e:CancellationException){throw e}
+                    catch(e:Exception){
+                        failures++;t.speed=0.0;t.error=e.message?:e.javaClass.simpleName
+                        if(failures>=4){t.state="Errore";saveTransfers();break}
+                        t.state="Riconnessione";saveTransfers();delay(failures*3000L)
+                    }
+                }
+            }catch(e:CancellationException){t.state="In pausa";saveTransfers();throw e}
+            finally{t.speed=0.0;currentTransfer=null;transferConnection=null;transferJob=null;saveTransfers();startNextTransfer()}
+        }
+    }
+    private suspend fun runTransfer(t:ModelTransfer){
+        val part=transferPart(t);val target=File(modelDir(),t.name)
+        val base=URL(t.url)
+        withContext(Dispatchers.IO){
+            var offset=part.length()
+            // Resume only when the server previously supplied a representation validator.
+            if(offset>0&&t.validator.isBlank()){part.delete();offset=0}
+            val conn=base.openConnection() as HttpURLConnection
+            transferConnection=conn
+            conn.connectTimeout=30000;conn.readTimeout=30000;conn.setRequestProperty("Accept-Encoding","identity")
+            if(offset>0){conn.setRequestProperty("Range","bytes="+offset+"-");conn.setRequestProperty("If-Range",t.validator)}
+            try{
+                val code=conn.responseCode
+                require(code==200||code==206){"HTTP "+code}
+                val responseValidator=conn.getHeaderField("ETag")?.takeUnless{it.startsWith("W/")}?:conn.getHeaderField("Last-Modified")?:""
+                var append=false
+                var total=conn.contentLengthLong
+                if(code==206){
+                    val match=Regex("bytes ([0-9]+)-([0-9]+)/([0-9]+)").matchEntire(conn.getHeaderField("Content-Range")?:"")
+                    require(match!=null&&match.groupValues[1].toLong()==offset){"Invalid resume range"}
+                    total=match.groupValues[3].toLong();append=offset>0
+                    if(append&&responseValidator.isNotBlank())require(responseValidator==t.validator){"File changed on server"}
+                }else{offset=0}
+                require(total>0){"Unknown file size; cannot verify download"}
+                require(offset<=total){"Invalid partial file"}
+                require(android.os.StatFs(modelDir().absolutePath).availableBytes>=total-offset){"Spazio insufficiente"}
+                val finalOffset=offset;val finalTotal=total
+                withContext(Dispatchers.Main){t.total=finalTotal;t.done=finalOffset;t.validator=responseValidator.ifBlank{if(append)t.validator else ""};saveTransfers()}
+                var lastBytes=offset;var lastTime=android.os.SystemClock.elapsedRealtime();var count=offset
+                conn.inputStream.use{src->java.io.FileOutputStream(part,append).use{out->
+                    val buf=ByteArray(256*1024)
+                    while(true){ensureActive();val n=src.read(buf);if(n<0)break;out.write(buf,0,n);count+=n;require(count<=total){"Download larger than expected"}
+                        val now=android.os.SystemClock.elapsedRealtime()
+                        if(now-lastTime>=750){val bytes=count;val speed=(count-lastBytes)*1000.0/(now-lastTime);lastBytes=count;lastTime=now;withContext(Dispatchers.Main){t.done=bytes;t.speed=speed;downloadSamples.add(speed);if(downloadSamples.size>60)downloadSamples.removeAt(0);saveTransfers()}}
+                    }
+                }}
+                require(part.length()==total){"Download incompleto: "+part.length()+" / "+total}
+                part.inputStream().use{input->val magic=ByteArray(4);require(input.read(magic)==4&&String(magic,Charsets.US_ASCII)=="GGUF"){"File non GGUF"}}
+                require(!target.exists()){"File già presente"}
+                check(part.renameTo(target)){"Impossibile salvare il modello"}
+                withContext(Dispatchers.Main){t.done=total;t.speed=0.0;saveTransfers()}
+            }finally{conn.disconnect();transferConnection=null}
+        }
+    }
     private fun downloadDialog(initial:String=""){
         if(!requireSharedAccess())return
         val field=EditText(this).apply{hint="https://huggingface.co/.../resolve/main/model.gguf";setSingleLine(false);setText(initial.ifBlank{prefs.getString("hfDirectUrl","")?:""})}
         field.addTextChangedListener(object:android.text.TextWatcher{override fun beforeTextChanged(s:CharSequence?,start:Int,count:Int,after:Int){};override fun onTextChanged(s:CharSequence?,start:Int,before:Int,count:Int){prefs.edit().putString("hfDirectUrl",s.toString()).apply()};override fun afterTextChanged(s:android.text.Editable?){}})
         StudioSheet().setTitle("Hugging Face GGUF").setView(field).setPositiveButton("Scarica"){_,_->
             val address=field.text.toString().trim();prefs.edit().putString("hfDirectUrl",address).apply();val targetMode=modeDownload;modeDownload=-1
-            perform{
-                val url=URL(address);require(url.protocol=="https" && url.host=="huggingface.co" && url.path.contains("/resolve/") && url.path.endsWith(".gguf",true)){"Use a direct Hugging Face GGUF resolve URL"}
-                val file=File(modelDir(),File(url.path).name);val tmp=File(file.path+".partial")
-                val existing=findModel(file.name);if(existing!=null){activate(existing);if(targetMode in 0..2){assignDionaea(targetMode,existing);showChat()};return@perform}
-                setStatus("Downloading "+file.name)
-                withContext(Dispatchers.IO){
-                    val conn=url.openConnection() as HttpURLConnection
-                    conn.connectTimeout=30000;conn.readTimeout=60000
-                    try{require(conn.responseCode in 200..299){"HTTP "+conn.responseCode}
-                    conn.inputStream.use{src->tmp.outputStream().use{out->val buf=ByteArray(65536);while(true){ensureActive();val n=src.read(buf);if(n<0)break;out.write(buf,0,n)}}};check(tmp.renameTo(file))}
-                    finally{conn.disconnect();tmp.delete()}
-                };activate(file);if(targetMode in 0..2){assignDionaea(targetMode,file);showChat()}
-            }
+            enqueueTransfer(address,targetMode)
         }.setNegativeButton("Annulla",null).show()
     }
     private fun characters(){
@@ -1357,6 +1515,7 @@ class MainActivity : AppCompatActivity() {
         load()
     }
     private fun listWeights(id:String){
+        lastWeightsId=id
         val p=resetPage("weights","Quantizzazioni",false)
         heading(p,id)
         val am=getSystemService(ACTIVITY_SERVICE) as android.app.ActivityManager
@@ -1429,5 +1588,5 @@ class MainActivity : AppCompatActivity() {
         scroll.post{scroll.fullScroll(View.FOCUS_DOWN)}
     }
     private fun persist(){if(activeSession in 0 until sessions.length()){sessions.getJSONObject(activeSession).put("history",history).put("selected",JSONArray(selected)).put("memory",prefs.getString("memory","")).put("turnMode",mode)};prefs.edit().putString("cards",cards.toString()).putString("history",history.toString()).putString("selected",JSONArray(selected).toString()).putString("sessions",sessions.toString()).putInt("activeSession",activeSession).putInt("mode",mode).apply()}
-    override fun onDestroy(){speech?.shutdown();job?.cancel();if(isFinishing && ::engine.isInitialized)engine.destroy();super.onDestroy()}
+    override fun onDestroy(){downloadRefresh?.cancel();transferJob?.cancel();transferConnection?.disconnect();speech?.shutdown();job?.cancel();if(isFinishing && ::engine.isInitialized)engine.destroy();super.onDestroy()}
 }
