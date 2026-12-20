@@ -303,8 +303,12 @@ class MainActivity : AppCompatActivity() {
             addView(textView("✦  IL TUO STUDIO",12f,accent).apply{letterSpacing=0.12f})
             addView(textView("Ogni storia inizia qui.",25f).apply{setTypeface(null,1);setPadding(0,dp(9),0,dp(6))})
             addView(textView("Crea personaggi, esplora mondi e conversa in locale.",14f,0xffd9d4e5.toInt()))
-            val start=Button(this@MainActivity).apply{text="＋  Nuova sessione";isAllCaps=false;setTextColor(bg);backgroundTintList=ColorStateList.valueOf(accent);setOnClickListener{newSession(false)}}
-            addView(start,LinearLayout.LayoutParams(-1,dp(54)).apply{topMargin=dp(14)})
+            val startRow=LinearLayout(this@MainActivity).apply{orientation=LinearLayout.HORIZONTAL}
+            val single=Button(this@MainActivity).apply{text="Chat singola";isAllCaps=false;setTextColor(bg);backgroundTintList=ColorStateList.valueOf(accent);setOnClickListener{newSession(false)}}
+            val group=Button(this@MainActivity).apply{text="Chat di gruppo";isAllCaps=false;setTextColor(accent);backgroundTintList=ColorStateList.valueOf(panel);setOnClickListener{newSession(true)}}
+            startRow.addView(single,LinearLayout.LayoutParams(0,dp(54),1f).apply{marginEnd=dp(4)})
+            startRow.addView(group,LinearLayout.LayoutParams(0,dp(54),1f).apply{marginStart=dp(4)})
+            addView(startRow,LinearLayout.LayoutParams(-1,-2).apply{topMargin=dp(14)})
         }
         addCard(p,hero)
         fun tile(icon:String,title:String,detail:String,tint:Int,action:()->Unit)=column().apply{
@@ -315,8 +319,8 @@ class MainActivity : AppCompatActivity() {
         }
         fun pair(left:View,right:View){val row=LinearLayout(this);row.addView(left,LinearLayout.LayoutParams(0,-2,1f).apply{marginEnd=dp(6)});row.addView(right,LinearLayout.LayoutParams(0,-2,1f).apply{marginStart=dp(6)});addCard(p,row)}
         heading(p,"Il tuo spazio")
-        pair(tile("♧","Chat di gruppo","Più personaggi",accent){newSession(true)},tile("◇","Personaggi",cards.length().toString()+" nella raccolta",0xffcba6f7.toInt()){showCharacters()})
-        pair(tile("▤","Grimorio","Contesto e mondi",0xffa6e3a1.toInt()){loreDialog()},tile("⬡","Modelli GGUF",if(ready)"Modello attivo" else "Inferenza locale",0xfffab387.toInt()){models()})
+        pair(tile("◇","Personaggi",cards.length().toString()+" nella raccolta",0xffcba6f7.toInt()){showCharacters()},tile("▤","Grimorio","Contesto e mondi",0xffa6e3a1.toInt()){loreDialog()})
+        addCard(p,tile("⬡","Modelli GGUF",if(ready)"Modello attivo" else "Inferenza locale",0xfffab387.toInt()){models()})
         addCard(p,card("Memory slots","Save and resume story checkpoints"){memorySlotDialog()})
         addCard(p,card("Community Library","Characters, personas, rulebooks and lorebooks by creator"){communityLibrary()})
         heading(p,"Recent conversations")
@@ -348,7 +352,7 @@ class MainActivity : AppCompatActivity() {
         if(busy){toast("Operazione in corso");return}
         val names=Array(cards.length()){cards.getJSONObject(it).optString("name")}
         val dialog=StudioSheet().setTitle(if(group)"Scegli partecipanti" else "Scegli personaggio")
-        if(group){val checked=BooleanArray(names.size);dialog.setMultiChoiceItems(names,checked){_,i,v->checked[i]=v}.setPositiveButton("Create"){_,_->val indexes=checked.indices.filter{checked[it]}.take(10);if(indexes.size<2)toast("Select at least two characters")else startSession(indexes)}}else dialog.setItems(names){_,i->val c=cards.getJSONObject(i);val alt=c.optJSONArray("alternate_greetings")?:JSONArray();val greetings=listOf(c.optString("first_mes"))+(0 until alt.length()).map{alt.optString(it)};if(greetings.size>1)StudioSheet().setTitle("Choose opening").setItems(greetings.mapIndexed{j,t->(j+1).toString()+". "+t.take(110)}.toTypedArray()){_,j->startSession(listOf(i),greetings[j])}.show()else startSession(listOf(i))}
+        if(group){val checked=BooleanArray(names.size);dialog.setMultiChoiceItems(names,checked){_,i,v->checked[i]=v}.setPositiveButton("Create"){_,_->val indexes=checked.indices.filter{checked[it]}.take(10);if(indexes.size<2)toast("Select at least two characters")else startSession(indexes)}}else dialog.setItems(names){_,i->val c=cards.getJSONObject(i);val alt=c.optJSONArray("alternate_greetings")?:JSONArray();val greetings=(listOf(c.optString("first_mes"))+(0 until alt.length()).map{alt.optString(it)}).filter{it.isNotBlank()}.distinct();startSession(listOf(i),greetings.randomOrNull())}
         dialog.setNegativeButton("Annulla",null).show()
     }
     private fun startSession(indexes:List<Int>,opening:String?=null){
