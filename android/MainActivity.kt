@@ -58,7 +58,7 @@ class MainActivity : AppCompatActivity() {
     private var maxTokens = 256
     private val prefs by lazy { getSharedPreferences("studio", MODE_PRIVATE) }
     private val pickModel = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) perform { 
+        if (uri != null && requireSharedAccess()) perform { 
             val name = contentResolver.query(uri, null, null, null, null)?.use { c ->
                 if(c.moveToFirst()) c.getString(c.getColumnIndexOrThrow(android.provider.OpenableColumns.DISPLAY_NAME)) else null
             } ?: "model.gguf"
@@ -125,7 +125,7 @@ class MainActivity : AppCompatActivity() {
                 withTimeout(30000){ engine.state.first { it is InferenceEngine.State.Initialized || it is InferenceEngine.State.ModelReady } }
                 setStatus("Nessun modello caricato")
                 initializing=false
-                val last=prefs.getString("lastModel",null)?.let{File(modelDir(),it)}
+                val last=prefs.getString("lastModel",null)?.let{findModel(it)}
                 if(last?.isFile==true && !busy)perform{activate(last)}
             } catch(e:Throwable){initializing=false;showError(e)}
         }
@@ -382,7 +382,7 @@ class MainActivity : AppCompatActivity() {
     private var dionaeaButton:TextView?=null
     private fun assignedMode(i:Int):File?{
         val n=prefs.getString("dionaeaModel"+i,"")?:""
-        return if(n.isBlank())null else File(modelDir(),File(n).name).takeIf{it.isFile}
+        return if(n.isBlank())null else findModel(n)
     }
     private fun activeDionaea():Int=(0..2).firstOrNull{assignedMode(it)==model&&model!=null&&ready}?:prefs.getInt("dionaeaActive",0).coerceIn(0,2)
     private var suggestedMode=-1
@@ -471,7 +471,7 @@ class MainActivity : AppCompatActivity() {
     }
     private fun configureDionaea(i:Int){
         if(busy)return
-        val files=modelDir().listFiles()?.filter{it.isFile&&it.name.endsWith(".gguf",true)}?.sortedBy{it.name}?:emptyList()
+        val files=modelFiles()
         val choices=arrayOf("Find a model on Hugging Face")+files.map{it.name}.toTypedArray()
         StudioSheet().setTitle(dionaeaNames[i]+" model").setItems(choices){_,j->
             if(j==0){modeDownload=i;searchModels(i+1)}else{val file=files[j-1];perform{activate(file);assignDionaea(i,file);showChat()}}
@@ -806,7 +806,60 @@ class MainActivity : AppCompatActivity() {
     private fun backupDialog(){
         StudioSheet().setTitle("Backup").setItems(arrayOf("Esporta backup JSON","Ripristina backup (sostituisce i dati)")){_,i->if(i==0)exportBackup.launch("CharacterStudio-backup.json")else importBackup.launch(arrayOf("*/*"))}.show()
     }
-    private fun modelDir()=File(filesDir,"models").apply{mkdirs()}
+    private fun privateModelDir()=File(filesDir,"models").apply{mkdirs()}
+    private fun sharedAccess()=android.os.Build.VERSION.SDK_INT>=30 && android.os.Environment.isExternalStorageManager()
+    private fun sharedModelDir()=File(android.os.Environment.getExternalStoragePublicDirectory(android.os.Environment.DIRECTORY_DOCUMENTS),"CharacterStudio/models")
+    private fun modelDir()=if(sharedAccess())sharedModelDir().apply{mkdirs()}else privateModelDir()
+    private fun modelFiles():List<File> {
+        val folders=if(sharedAccess())listOf(modelDir(),privateModelDir())else listOf(privateModelDir())
+        return folders.flatMap{it.listFiles()?.toList()?:emptyList()}.filter{it.isFile&&it.name.endsWith(".gguf",true)}.distinctBy{it.name}.sortedBy{it.name}
+    }
+    private fun findModel(name:String):File?=modelFiles().firstOrNull{it.name==File(name).name}
+    private val sharedPermission=registerForActivityResult(ActivityResultContracts.StartActivityForResult()){
+        if(sharedAccess()){models();if(!busy&&!initializing)migrateModels()}else toast("Accesso non concesso: i modelli privati restano disponibili")
+    }
+    private fun requestSharedAccess(){
+        if(sharedAccess()){if(!busy&&!initializing)migrateModels();return}
+        if(android.os.Build.VERSION.SDK_INT<30){toast("La cartella condivisa richiede Android 11 o superiore");return}
+        StudioSheet().setTitle("Cartella modelli permanente").setView(textView("Android richiede il permesso di accesso a tutti i file per caricare direttamente i GGUF da Documents/CharacterStudio/models. L'app usa questo accesso per i modelli locali. Dopo una reinstallazione dovrai concederlo di nuovo.",14f)).setPositiveButton("Apri autorizzazioni"){_,_->
+            try{sharedPermission.launch(android.content.Intent(android.provider.Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,Uri.parse("package:"+packageName)))}catch(e:Exception){showError(e)}
+        }.setNegativeButton("Annulla",null).show()
+    }
+    private fun requireSharedAccess():Boolean{
+        if(sharedAccess()||android.os.Build.VERSION.SDK_INT<30)return true
+        requestSharedAccess();return false
+    }
+    private fun migrateModels(){
+        if(busy||initializing||!sharedAccess())return
+        perform{
+            val source=privateModelDir().listFiles()?.filter{it.isFile&&it.name.endsWith(".gguf",true)}?:emptyList()
+            val active=model?.takeIf{it.parentFile==privateModelDir()&&ready}
+            if(active!=null){ready=false;withContext(Dispatchers.IO){engine.cleanUp()};model=null;setStatus("Spostamento modelli…")}
+            try{
+                withContext(Dispatchers.IO){
+                    val dest=modelDir();check(dest.isDirectory){"Cartella condivisa non disponibile"}
+                    for(src in source){
+                        ensureActive()
+                        val target=File(dest,src.name)
+                        if(target.exists())continue // Never overwrite a user's existing model.
+                        val tmp=File(dest,src.name+".migration.partial")
+                        try{
+                            setStatusOnMain("Moving "+src.name)
+                            src.inputStream().use{input->tmp.outputStream().use{out->val buf=ByteArray(1024*1024);while(true){ensureActive();val n=input.read(buf);if(n<0)break;out.write(buf,0,n)}}}
+                            check(tmp.length()==src.length()&&tmp.renameTo(target)){"Migrazione incompleta: "+src.name}
+                            src.delete()
+                        }finally{tmp.delete()}
+                    }
+                }
+            }finally{
+                if(active!=null){val restore=findModel(active.name)?:active.takeIf{it.isFile};if(restore!=null)activate(restore)}
+            }
+            models();toast("Cartella permanente pronta")
+        }
+    }
+    private suspend fun setStatusOnMain(value:String)=withContext(Dispatchers.Main){setStatus(value)}
+    private var unloadedPssBytes=0L
+    private var loadedPssDeltaBytes=0L
     private fun showError(e:Throwable){setStatus("Errore: "+(e.message?:e.javaClass.simpleName));toast(statusMessage)}
     private fun perform(block:suspend ()->Unit){
         if(busy){toast("Operazione in corso");return}
@@ -821,17 +874,18 @@ class MainActivity : AppCompatActivity() {
         check(::engine.isInitialized){"Motore non disponibile"}
         setStatus("Loading "+file.name)
         ready=false
-        withContext(Dispatchers.IO){if(engine.state.value is InferenceEngine.State.ModelReady || engine.state.value is InferenceEngine.State.Error)engine.cleanUp();engine.loadModel(file.absolutePath)}
+        withContext(Dispatchers.IO){if(engine.state.value is InferenceEngine.State.ModelReady || engine.state.value is InferenceEngine.State.Error)engine.cleanUp();unloadedPssBytes=android.os.Debug.getPss()*1024L;engine.loadModel(file.absolutePath);loadedPssDeltaBytes=(android.os.Debug.getPss()*1024L-unloadedPssBytes).coerceAtLeast(0L)}
         model=file;ready=true;prefs.edit().putString("lastModel",file.name).apply();if(assignedMode(0)==null&&assignedMode(1)!=file&&assignedMode(2)!=file&&modeDownload<0)assignDionaea(0,file);refreshDionaea();setStatus("Ready • "+file.name)
     }
     private fun models(){
         val p=resetPage("models","Modelli IA",false)
         val add=LinearLayout(this)
         button(add,"＋ Hugging Face"){searchModels()}
-        button(add,"＋ File locale"){if(!busy)pickModel.launch(arrayOf("*/*"))else toast("Operazione in corso")}
+        button(add,"＋ File locale"){if(!busy){if(requireSharedAccess())pickModel.launch(arrayOf("*/*"))}else toast("Operazione in corso")}
         addCard(p,add)
+        addCard(p,card(if(sharedAccess())"Cartella permanente · attiva" else "Attiva cartella permanente","Documents/CharacterStudio/models · conserva i GGUF dopo la disinstallazione"){if(!busy)requestSharedAccess()})
         heading(p,"Pronti all’uso")
-        val files=modelDir().listFiles()?.filter{it.name.endsWith(".gguf",true)}?:emptyList()
+        val files=modelFiles()
         if(files.isEmpty())addCard(p,card("Nessun modello locale","Importa un GGUF o cerca su Hugging Face"){searchModels()})
         files.forEach{file->
             val box=column().apply{background=rounded(panel);setPadding(dp(14),dp(14),dp(14),dp(14))}
@@ -847,6 +901,7 @@ class MainActivity : AppCompatActivity() {
         addCard(p,card("URL diretto","Scarica da un collegamento GGUF"){downloadDialog()})
     }
     private fun downloadDialog(initial:String=""){
+        if(!requireSharedAccess())return
         val field=EditText(this).apply{hint="https://huggingface.co/.../resolve/main/model.gguf";setSingleLine(false);setText(initial.ifBlank{prefs.getString("hfDirectUrl","")?:""})}
         field.addTextChangedListener(object:android.text.TextWatcher{override fun beforeTextChanged(s:CharSequence?,start:Int,count:Int,after:Int){};override fun onTextChanged(s:CharSequence?,start:Int,before:Int,count:Int){prefs.edit().putString("hfDirectUrl",s.toString()).apply()};override fun afterTextChanged(s:android.text.Editable?){}})
         StudioSheet().setTitle("Hugging Face GGUF").setView(field).setPositiveButton("Scarica"){_,_->
@@ -854,6 +909,7 @@ class MainActivity : AppCompatActivity() {
             perform{
                 val url=URL(address);require(url.protocol=="https" && url.host=="huggingface.co" && url.path.contains("/resolve/") && url.path.endsWith(".gguf",true)){"Use a direct Hugging Face GGUF resolve URL"}
                 val file=File(modelDir(),File(url.path).name);val tmp=File(file.path+".partial")
+                val existing=findModel(file.name);if(existing!=null){activate(existing);if(targetMode in 0..2){assignDionaea(targetMode,existing);showChat()};return@perform}
                 setStatus("Downloading "+file.name)
                 withContext(Dispatchers.IO){
                     val conn=url.openConnection() as HttpURLConnection
@@ -1308,14 +1364,16 @@ class MainActivity : AppCompatActivity() {
         val storage=android.os.StatFs(modelDir().absolutePath).availableBytes
         val cores=Runtime.getRuntime().availableProcessors()
         val gib=1024.0*1024*1024
-        // A model switch releases the old engine. The estimate is conservative and does not assume all PSS is reclaimable.
-        val reserve=maxOf(mem.threshold.toDouble(),0.45*gib)
-        val budget=minOf((mem.availMem-reserve).coerceAtLeast(0.0),(mem.totalMem*0.75-reserve).coerceAtLeast(0.0))
+        // Estimate reclaimable RAM from measured process growth, not the entire GGUF file or entire process.
+        val currentDelta=(android.os.Debug.getPss()*1024L-unloadedPssBytes).coerceAtLeast(0L)
+        val reclaim=if(ready&&model!=null&&unloadedPssBytes>0)minOf(maxOf(currentDelta,loadedPssDeltaBytes).toDouble(),model!!.length()*1.20+0.25*gib)*0.75 else 0.0
+        val reserve=maxOf(mem.threshold.toDouble(),0.25*gib)
+        val budget=minOf((mem.availMem+reclaim-reserve).coerceAtLeast(0.0),mem.totalMem*0.85)
         fun estimatedRam(bytes:Long):Double=if(bytes<=0)Double.NaN else bytes*1.10+maxOf(0.45*gib,bytes*0.15)
         fun bytesLabel(bytes:Double)=if(bytes.isFinite())String.format(java.util.Locale.ITALY,"%.2f GB",bytes/1e9)else "—"
         fun gb(n:Long)=String.format(java.util.Locale.ITALY,"%.2f GB",n/1e9)
         val chip=if(android.os.Build.VERSION.SDK_INT>=31)android.os.Build.SOC_MODEL else android.os.Build.HARDWARE
-        addCard(p,card("Analisi del dispositivo",chip+" · "+cores+" core disponibili\nRAM libera: "+gb(mem.availMem)+" / "+gb(mem.totalMem)+"\nSpazio libero: "+gb(storage)+"\nBudget RAM stimato: "+bytesLabel(budget)+"\nPesi + cache/contesto + motore · stima, non benchmark"){toast("La memoria necessaria dipende anche dal contesto e dal motore di inferenza")})
+        addCard(p,card("Analisi del dispositivo",chip+" · "+cores+" core disponibili\nRAM libera: "+gb(mem.availMem)+" / "+gb(mem.totalMem)+"\nRAM recuperabile stimata: "+bytesLabel(reclaim)+"\nMargine Android: "+bytesLabel(reserve)+"\nSpazio libero: "+gb(storage)+"\nBudget RAM stimato: "+bytesLabel(budget)+"\nPesi + cache/contesto + motore · stima, non benchmark"){toast("La memoria necessaria dipende anche dal contesto e dal motore di inferenza")})
         val loading=textView("Caricamento dei file…",14f,muted);p.addView(loading)
         lifecycleScope.launch{
             try{
@@ -1329,19 +1387,19 @@ class MainActivity : AppCompatActivity() {
                 fun fits(item:JSONObject):Boolean{val bytes=item.optLong("size",0);return bytes>0&&estimatedRam(bytes)<=budget&&bytes+200000000L<storage}
                 fun usage(item:JSONObject):Double=if(budget>0&&item.optLong("size",0)>0)estimatedRam(item.optLong("size"))/budget*100 else Double.NaN
                 val compatible=files.filter{fits(it)&&score(quant(it.optString("rfilename")))>0}
-                val ideal=compatible.filter{usage(it) in 55.0..65.0}
-                val recommended=ideal.minByOrNull{kotlin.math.abs(usage(it)-60.0)}?:compatible.filter{usage(it)<55.0}.maxByOrNull{usage(it)}?:compatible.minByOrNull{usage(it)}
-                if(recommended==null)addCard(p,textView("Nessuna quantizzazione consigliabile entro il margine di sicurezza.",14f,muted))
+                val ideal=compatible.filter{usage(it) in 70.0..80.0}
+                val recommended=ideal.minByOrNull{kotlin.math.abs(usage(it)-75.0)}
+                if(recommended==null)addCard(p,textView("Nessuna quantizzazione nella fascia ideale 70–80%; controlla le alternative.",14f,muted))
                 for(item in files){
                     val name=item.optString("rfilename");val size=item.optLong("size",0);val q=quant(name)
                     val quality=when{q.startsWith("Q2")||q.startsWith("IQ2")->"Qualità ridotta";q.startsWith("Q3")||q.startsWith("IQ3")->"Qualità discreta";q.startsWith("Q4")||q.startsWith("IQ4")->"Buon equilibrio";q.startsWith("Q5")->"Qualità superiore";q.startsWith("Q6")||q.startsWith("Q8")||q=="F16"||q=="BF16"->"Alta qualità, più memoria";else->"Prestazioni non stimate"}
                     val percent=usage(item)
                     val best=item===recommended
                     val diskOk=size>0&&size+200000000L<storage
-                    val symbol=when{size<=0->"?";!diskOk->"↑";!percent.isFinite()->"↑";best->"✓";recommended!=null&&size<recommended.optLong("size")->"↓";recommended!=null&&size>recommended.optLong("size")->"↑";percent<55->"↓";percent>65->"↑";else->"•"}
+                    val symbol=when{size<=0->"?";!diskOk->"↑";!percent.isFinite()->"↑";percent in 70.0..80.0->"✓";percent<70->"↓";else->"↑"}
                     val tint=when{symbol=="✓"->0xffa6e3a1.toInt();!diskOk||!percent.isFinite()->0xfffab387.toInt();percent>100->0xfff38ba8.toInt();symbol=="↑"->0xfffab387.toInt();symbol=="↓"->accent;else->muted}
                     val pct=if(percent.isFinite())String.format(java.util.Locale.ITALY,"%.0f%%",percent)else "—"
-                    val hint=when{size<=0->"Dimensione ignota";!diskOk->"Spazio insufficiente";best->when{percent<55->"Consigliato · alternativa più leggera";percent<=65->"Consigliato · consumo ideale";else->"Compatibile stimato · margine ridotto"};!percent.isFinite()->"Budget RAM insufficiente";percent>100->"Supera il budget RAM sicuro";symbol=="↓"->"Puoi salire di qualità";symbol=="↑"->"Preferibile una versione più leggera";else->"Alternativa"}
+                    val hint=when{size<=0->"Dimensione ignota";!diskOk->"Spazio insufficiente";!percent.isFinite()->"Budget RAM insufficiente";percent>100->"Supera il budget RAM stimato";best->"Consigliato · più vicino al 75%";percent in 70.0..80.0->"Consigliato · fascia ideale";percent<70->"Puoi salire di qualità";else->"Utilizzabile stimato · margine ridotto"}
                     val tile=LinearLayout(this@MainActivity).apply{
                         gravity=Gravity.CENTER_VERTICAL;setPadding(dp(14),dp(14),dp(14),dp(14))
                         background=rounded(if(best)0xff294c63.toInt() else panel,20).apply{if(best)setStroke(dp(2),tint)}
