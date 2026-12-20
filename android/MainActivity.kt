@@ -847,9 +847,10 @@ class MainActivity : AppCompatActivity() {
         addCard(p,card("URL diretto","Scarica da un collegamento GGUF"){downloadDialog()})
     }
     private fun downloadDialog(initial:String=""){
-        val field=EditText(this).apply{hint="https://huggingface.co/.../resolve/main/model.gguf";setSingleLine(false);setText(initial)}
+        val field=EditText(this).apply{hint="https://huggingface.co/.../resolve/main/model.gguf";setSingleLine(false);setText(initial.ifBlank{prefs.getString("hfDirectUrl","")?:""})}
+        field.addTextChangedListener(object:android.text.TextWatcher{override fun beforeTextChanged(s:CharSequence?,start:Int,count:Int,after:Int){};override fun onTextChanged(s:CharSequence?,start:Int,before:Int,count:Int){prefs.edit().putString("hfDirectUrl",s.toString()).apply()};override fun afterTextChanged(s:android.text.Editable?){}})
         StudioSheet().setTitle("Hugging Face GGUF").setView(field).setPositiveButton("Scarica"){_,_->
-            val address=field.text.toString().trim();val targetMode=modeDownload;modeDownload=-1
+            val address=field.text.toString().trim();prefs.edit().putString("hfDirectUrl",address).apply();val targetMode=modeDownload;modeDownload=-1
             perform{
                 val url=URL(address);require(url.protocol=="https" && url.host=="huggingface.co" && url.path.contains("/resolve/") && url.path.endsWith(".gguf",true)){"Use a direct Hugging Face GGUF resolve URL"}
                 val file=File(modelDir(),File(url.path).name);val tmp=File(file.path+".partial")
@@ -1234,30 +1235,42 @@ class MainActivity : AppCompatActivity() {
         conn.connectTimeout=15000;conn.readTimeout=20000
         try{require(conn.responseCode in 200..299){"HTTP "+conn.responseCode};conn.inputStream.bufferedReader().use{it.readText()}}finally{conn.disconnect()}
     }
-    private fun searchModels(initialPurpose:Int=0){
+    private var hfSearchJob:Job?=null
+    private fun searchModels(initialPurpose:Int=-1){
         if(busy){toast("Operation in progress");return}
         val p=resetPage("hf","Hugging Face",false)
-        val field=EditText(this).apply{hint="Search GGUF models";setSingleLine(true);setTextColor(0xffcdd6f4.toInt());setHintTextColor(muted);background=rounded(panel,16);setPadding(dp(14),dp(12),dp(14),dp(12))}
+        val field=EditText(this).apply{hint="Search GGUF models";setText(prefs.getString("hfQuery",""));setSingleLine(true);setTextColor(0xffcdd6f4.toInt());setHintTextColor(muted);background=rounded(panel,16);setPadding(dp(14),dp(12),dp(14),dp(12))}
         addCard(p,field)
-        val author=EditText(this).apply{hint="Author (optional)";setSingleLine(true);setTextColor(0xffcdd6f4.toInt());setHintTextColor(muted);background=rounded(panel,16);setPadding(dp(14),dp(12),dp(14),dp(12))}
+        val author=EditText(this).apply{hint="Author (optional)";setText(prefs.getString("hfAuthor",""));setSingleLine(true);setTextColor(0xffcdd6f4.toInt());setHintTextColor(muted);background=rounded(panel,16);setPadding(dp(14),dp(12),dp(14),dp(12))}
         addCard(p,author)
-        val sort=Spinner(this).apply{adapter=ArrayAdapter(this@MainActivity,android.R.layout.simple_spinner_dropdown_item,arrayOf("Relevance","Downloads","Likes","Recently updated"))}
+        val sort=Spinner(this).apply{adapter=ArrayAdapter(this@MainActivity,android.R.layout.simple_spinner_dropdown_item,arrayOf("Relevance","Downloads","Likes","Recently updated"));setSelection(prefs.getInt("hfSort",0).coerceIn(0,3))}
         p.addView(sort)
         heading(p,"Purpose")
         val purposes=arrayOf("All models","Chatting","Romance","Adult")
         val terms=arrayOf(arrayOf(""),arrayOf("instruct","assistant","roleplay"),arrayOf("romance","romantic"),arrayOf("adult","nsfw"))
-        val category=Spinner(this).apply{adapter=ArrayAdapter(this@MainActivity,android.R.layout.simple_spinner_dropdown_item,purposes);setSelection(initialPurpose.coerceIn(0,purposes.lastIndex))}
+        val category=Spinner(this).apply{adapter=ArrayAdapter(this@MainActivity,android.R.layout.simple_spinner_dropdown_item,purposes);setSelection((if(initialPurpose>=0)initialPurpose else prefs.getInt("hfPurpose",0)).coerceIn(0,purposes.lastIndex))}
         p.addView(category)
         p.addView(textView("Categories use repository names and metadata, not quality benchmarks.",12f,muted))
         val results=column()
-        var queryJob:Job?=null
+        fun saveSearch(){prefs.edit().putString("hfQuery",field.text.toString()).putString("hfAuthor",author.text.toString()).putInt("hfSort",sort.selectedItemPosition).putInt("hfPurpose",category.selectedItemPosition).apply()}
+        val watcher=object:android.text.TextWatcher{
+            override fun beforeTextChanged(s:CharSequence?,start:Int,count:Int,after:Int){}
+            override fun onTextChanged(s:CharSequence?,start:Int,before:Int,count:Int){saveSearch()}
+            override fun afterTextChanged(s:android.text.Editable?){}
+        }
+        field.addTextChangedListener(watcher);author.addTextChangedListener(watcher)
+        val listener=object:android.widget.AdapterView.OnItemSelectedListener{
+            override fun onItemSelected(parent:android.widget.AdapterView<*>?,view:View?,position:Int,id:Long){saveSearch()}
+            override fun onNothingSelected(parent:android.widget.AdapterView<*>?){}
+        }
+        sort.onItemSelectedListener=listener;category.onItemSelectedListener=listener
         fun load(){
-            queryJob?.cancel()
+            saveSearch();hfSearchJob?.cancel()
             results.removeAllViews();results.addView(textView("Loading…",14f,muted))
             val query=field.text.toString().trim();val chosen=category.selectedItemPosition.coerceIn(0,purposes.lastIndex)
             val who=java.net.URLEncoder.encode(author.text.toString().trim(),"UTF-8")
             val order=arrayOf("","&sort=downloads&direction=-1","&sort=likes&direction=-1","&sort=lastModified&direction=-1")[sort.selectedItemPosition.coerceIn(0,3)]
-            queryJob=lifecycleScope.launch{
+            hfSearchJob=lifecycleScope.launch{
                 try{
                     val merged=linkedMapOf<String,JSONObject>()
                     val searches=if(query.isNotBlank())arrayOf(query)else terms[chosen]
@@ -1267,7 +1280,7 @@ class MainActivity : AppCompatActivity() {
                         for(j in 0 until batch.length()){
                             val obj=batch.getJSONObject(j);val id=obj.optString("id",obj.optString("modelId"))
                             val metadata=(id+" "+obj.optJSONArray("tags").toString()).lowercase(java.util.Locale.ROOT)
-                            if(id.isNotBlank()&&(chosen==0||terms[chosen].any{metadata.contains(it)}))merged[id]=obj
+                            if(id.isNotBlank()&&(query.isNotBlank()||chosen==0||terms[chosen].any{metadata.contains(it)}))merged[id]=obj
                         }
                     }
                     val entries=when(sort.selectedItemPosition){1->merged.values.sortedByDescending{it.optLong("downloads")};2->merged.values.sortedByDescending{it.optLong("likes")};3->merged.values.sortedByDescending{it.optString("lastModified")};else->merged.values.toList()}
@@ -1277,7 +1290,7 @@ class MainActivity : AppCompatActivity() {
                     for(i in 0 until data.length()){
                         val obj=data.getJSONObject(i);val id=obj.optString("id",obj.optString("modelId"))
                         if(id.isBlank())continue
-                        addCard(results,card(id.substringAfter("/"),id.substringBefore("/")+" · ↓ "+obj.optLong("downloads")+" · ♡ "+obj.optLong("likes")){queryJob?.cancel();listWeights(id)})
+                        addCard(results,card(id.substringAfter("/"),id.substringBefore("/")+" · ↓ "+obj.optLong("downloads")+" · ♡ "+obj.optLong("likes")){saveSearch();hfSearchJob?.cancel();listWeights(id)})
                     }
                     if(data.length()==0)results.addView(textView("No matching models found. Try All models.",14f,muted))
                 }catch(e:CancellationException){throw e}catch(e:Exception){results.removeAllViews();results.addView(textView("Search failed: "+e.message,14f,muted))}
@@ -1294,10 +1307,15 @@ class MainActivity : AppCompatActivity() {
         val mem=android.app.ActivityManager.MemoryInfo().also{am.getMemoryInfo(it)}
         val storage=android.os.StatFs(modelDir().absolutePath).availableBytes
         val cores=Runtime.getRuntime().availableProcessors()
-        val budget=(minOf(mem.availMem*0.60,mem.totalMem*0.48)-512.0*1024*1024).coerceAtLeast(0.0)
+        val gib=1024.0*1024*1024
+        // A model switch releases the old engine. The estimate is conservative and does not assume all PSS is reclaimable.
+        val reserve=maxOf(mem.threshold.toDouble(),0.45*gib)
+        val budget=minOf((mem.availMem-reserve).coerceAtLeast(0.0),(mem.totalMem*0.75-reserve).coerceAtLeast(0.0))
+        fun estimatedRam(bytes:Long):Double=if(bytes<=0)Double.NaN else bytes*1.10+maxOf(0.45*gib,bytes*0.15)
+        fun bytesLabel(bytes:Double)=if(bytes.isFinite())String.format(java.util.Locale.ITALY,"%.2f GB",bytes/1e9)else "—"
         fun gb(n:Long)=String.format(java.util.Locale.ITALY,"%.2f GB",n/1e9)
         val chip=if(android.os.Build.VERSION.SDK_INT>=31)android.os.Build.SOC_MODEL else android.os.Build.HARDWARE
-        addCard(p,card("Analisi del dispositivo",chip+" · "+cores+" core disponibili\nRAM libera: "+gb(mem.availMem)+" / "+gb(mem.totalMem)+"\nSpazio libero: "+gb(storage)+"\nMargine di sicurezza RAM · stima, non benchmark"){toast("La memoria necessaria dipende anche dal contesto e dal motore di inferenza")})
+        addCard(p,card("Analisi del dispositivo",chip+" · "+cores+" core disponibili\nRAM libera: "+gb(mem.availMem)+" / "+gb(mem.totalMem)+"\nSpazio libero: "+gb(storage)+"\nBudget RAM stimato: "+bytesLabel(budget)+"\nPesi + cache/contesto + motore · stima, non benchmark"){toast("La memoria necessaria dipende anche dal contesto e dal motore di inferenza")})
         val loading=textView("Caricamento dei file…",14f,muted);p.addView(loading)
         lifecycleScope.launch{
             try{
@@ -1308,11 +1326,11 @@ class MainActivity : AppCompatActivity() {
                 val files=(0 until siblings.length()).map{siblings.getJSONObject(it)}.filter{it.optString("rfilename").endsWith(".gguf",true)}
                 fun quant(name:String)=Regex("(?i)(IQ[1-4]_[A-Z0-9_]+|Q[2-8](?:_[A-Z0-9]+)*|BF16|F16|F32)(?=\\.gguf$)").find(name)?.value?.uppercase(java.util.Locale.ROOT)?:""
                 fun score(q:String):Int=when(q){"Q4_K_M"->100;"Q5_K_M"->if(cores>=6)105 else 85;"Q4_K_S"->95;"Q4_0"->90;"Q5_0","Q5_K_S"->88;"Q6_K"->80;"Q3_K_M"->75;"Q3_K_S","Q3_K_L"->72;"Q8_0"->65;"Q2_K"->50;else->0}
-                fun fits(item:JSONObject):Boolean{val bytes=item.optLong("size",0);return bytes>0&&bytes*1.25<=budget&&bytes+200000000L<storage}
-                fun usage(item:JSONObject):Double=if(budget>0&&item.optLong("size",0)>0)item.optLong("size")*1.25/budget*100 else Double.NaN
+                fun fits(item:JSONObject):Boolean{val bytes=item.optLong("size",0);return bytes>0&&estimatedRam(bytes)<=budget&&bytes+200000000L<storage}
+                fun usage(item:JSONObject):Double=if(budget>0&&item.optLong("size",0)>0)estimatedRam(item.optLong("size"))/budget*100 else Double.NaN
                 val compatible=files.filter{fits(it)&&score(quant(it.optString("rfilename")))>0}
                 val ideal=compatible.filter{usage(it) in 55.0..65.0}
-                val recommended=ideal.minByOrNull{kotlin.math.abs(usage(it)-60.0)}?:compatible.filter{usage(it)<55.0}.maxByOrNull{usage(it)}
+                val recommended=ideal.minByOrNull{kotlin.math.abs(usage(it)-60.0)}?:compatible.filter{usage(it)<55.0}.maxByOrNull{usage(it)}?:compatible.minByOrNull{usage(it)}
                 if(recommended==null)addCard(p,textView("Nessuna quantizzazione consigliabile entro il margine di sicurezza.",14f,muted))
                 for(item in files){
                     val name=item.optString("rfilename");val size=item.optLong("size",0);val q=quant(name)
@@ -1323,17 +1341,17 @@ class MainActivity : AppCompatActivity() {
                     val symbol=when{size<=0->"?";!diskOk->"↑";!percent.isFinite()->"↑";best->"✓";recommended!=null&&size<recommended.optLong("size")->"↓";recommended!=null&&size>recommended.optLong("size")->"↑";percent<55->"↓";percent>65->"↑";else->"•"}
                     val tint=when{symbol=="✓"->0xffa6e3a1.toInt();!diskOk||!percent.isFinite()->0xfffab387.toInt();percent>100->0xfff38ba8.toInt();symbol=="↑"->0xfffab387.toInt();symbol=="↓"->accent;else->muted}
                     val pct=if(percent.isFinite())String.format(java.util.Locale.ITALY,"%.0f%%",percent)else "—"
-                    val hint=when{size<=0->"Dimensione ignota";!diskOk->"Spazio insufficiente";best->if(percent<55)"Consigliato · alternativa più leggera" else "Consigliato · consumo ideale";!percent.isFinite()->"Budget RAM insufficiente";percent>100->"Supera il budget RAM sicuro";symbol=="↓"->"Puoi salire di qualità";symbol=="↑"->"Preferibile una versione più leggera";else->"Alternativa"}
+                    val hint=when{size<=0->"Dimensione ignota";!diskOk->"Spazio insufficiente";best->when{percent<55->"Consigliato · alternativa più leggera";percent<=65->"Consigliato · consumo ideale";else->"Compatibile stimato · margine ridotto"};!percent.isFinite()->"Budget RAM insufficiente";percent>100->"Supera il budget RAM sicuro";symbol=="↓"->"Puoi salire di qualità";symbol=="↑"->"Preferibile una versione più leggera";else->"Alternativa"}
                     val tile=LinearLayout(this@MainActivity).apply{
                         gravity=Gravity.CENTER_VERTICAL;setPadding(dp(14),dp(14),dp(14),dp(14))
                         background=rounded(if(best)0xff294c63.toInt() else panel,20).apply{if(best)setStroke(dp(2),tint)}
                         val details=column()
                         details.addView(textView(name,15f,accent).apply{setTypeface(null,1)})
-                        details.addView(textView((if(size>0)gb(size)+" · " else "")+quality,12f,muted))
+                        details.addView(textView((if(size>0)"File: "+gb(size)+" · RAM stimata: "+bytesLabel(estimatedRam(size))+"\n" else "")+quality,12f,muted))
                         details.addView(textView(hint,12f,tint))
                         addView(details,LinearLayout.LayoutParams(0,-2,1f))
                         addView(textView(symbol+" "+pct,19f,tint).apply{setTypeface(null,1);setPadding(dp(10),0,0,0)},LinearLayout.LayoutParams(-2,-2))
-                        setOnClickListener{if(size>0&&!diskOk)toast("Spazio libero insufficiente")else downloadDialog("https://huggingface.co/"+id+"/resolve/main/"+name)}
+                        setOnClickListener{if(size>0&&!diskOk)toast("Spazio libero insufficiente")else if(percent.isFinite()&&percent>100)StudioSheet().setTitle("RAM stimata insufficiente").setView(textView("Il modello supera il budget di sicurezza. Potrebbe non avviarsi o chiudere l’app.",14f)).setPositiveButton("Scarica comunque"){_,_->downloadDialog("https://huggingface.co/"+id+"/resolve/main/"+name)}.setNegativeButton("Annulla",null).show()else downloadDialog("https://huggingface.co/"+id+"/resolve/main/"+name)}
                     }
                     addCard(p,tile)
                 }
