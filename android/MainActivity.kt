@@ -668,7 +668,7 @@ class MainActivity : AppCompatActivity() {
             val raw=items.optJSONObject(j)?:continue
             val item=raw.optJSONObject("data")?:raw
             addCard(p,card(item.optString("name","Untitled"),item.optString("description",item.optString("content")).take(120)){
-                val preview=textView(if(tab==3)(item.optJSONArray("entries")?:JSONArray()).toString(2) else listOf("description","personality","scenario","rulebook","mes_example","content").map{item.optString(it)}.filter{it.isNotBlank()}.joinToString("\n\n"),14f)
+                val preview=textView(if(tab==3)(item.optJSONArray("entries")?:JSONArray()).toString(2) else listOf("description","personality","costume","scenario","rulebook","mes_example","content").map{item.optString(it)}.filter{it.isNotBlank()}.joinToString("\n\n"),14f)
                 StudioSheet().setTitle(item.optString("name","Untitled")).setView(preview).setPositiveButton("Import"){_,_->try{
                     val copy=JSONObject(item.toString()).put("creator",item.optString("creator").ifBlank{author.optString("name")}).put("creator_url",link)
                     when(tab){
@@ -920,7 +920,7 @@ class MainActivity : AppCompatActivity() {
         field(sections[1],"scenario","Scenario","Ambientazione e situazione iniziale",4)
         field(sections[1],"first_mes","First message","Opening message",4)
         heading(sections[1],"Alternate greetings")
-        val greetings=EditText(this).apply{hint="Separate greetings with a line containing ---";minLines=4;setTextColor(0xffcdd6f4.toInt());val arr=old.optJSONArray("alternate_greetings")?:JSONArray();setText((0 until arr.length()).joinToString("\n---\n"){arr.optString(it)})}
+        val greetings=EditText(this).apply{hint="Separate greetings with a line containing ---";minLines=4;maxLines=12;textSize=16f;gravity=Gravity.TOP or Gravity.START;inputType=android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE;setTextColor(0xffcdd6f4.toInt());setHintTextColor(muted);background=rounded(0xff242b3d.toInt(),12).apply{setStroke(dp(1),0xff52647b.toInt())};setPadding(dp(12),dp(12),dp(12),dp(12));val arr=old.optJSONArray("alternate_greetings")?:JSONArray();setText((0 until arr.length()).joinToString("\n---\n"){arr.optString(it)})}
         addCard(sections[1],greetings)
         field(sections[1],"mes_example","Esempi di dialogo","Esempi di conversazione",5)
         heading(sections[2],"Istruzioni avanzate")
@@ -1098,7 +1098,7 @@ class MainActivity : AppCompatActivity() {
             }
             val examples=if(chosen.isEmpty())sample.take(exampleBudget)else chosen.joinToString("\n\n")
             val definitionBudget=prefs.getInt("characterDefinitionBudget",8000).coerceIn(2500,10000)
-            val fullDefinition=card.optString("description")
+            val fullDefinition=listOf(card.optString("description"),card.optString("personality").takeIf{it.isNotBlank()}?.let{"Personality:\n"+it}.orEmpty(),card.optString("costume").takeIf{it.isNotBlank()}?.let{"Appearance and costume:\n"+it}.orEmpty()).filter{it.isNotBlank()}.joinToString("\n\n")
             val definitionText=if(fullDefinition.length<=definitionBudget)fullDefinition else {
                 val ruleStart=fullDefinition.lastIndexOf("Roleplay rules:",ignoreCase=true)
                 val rules=if(ruleStart>=0)fullDefinition.substring(ruleStart).take(1000)else ""
@@ -1110,7 +1110,7 @@ class MainActivity : AppCompatActivity() {
                 val chosenParagraphs=selected.map{it.toInt()}.sorted().map{paragraphs[it]}
                 (chosenParagraphs.joinToString("\n\n")+"\n\n"+rules).trim().take(definitionBudget)
             }
-            val prompt="Roleplay only as "+name+". Do not speak for other participants."+castContext()+"\n"+definitionText+"\n"+(card.optString("personality")+"\nCostume: "+card.optString("costume")+"\nRules: "+card.optString("rulebook")).take(2400)+"\n"+card.optString("scenario").take(1000)+"\n"+relevant.joinToString("\n").take(1200)+"\nMemory: "+(prefs.getString("memory","")?:"").take(800)+"\nUser profile: "+(prefs.getString("userName","You")?:"You")+" "+(prefs.getString("userDescription","")?:"").take(600)+"\nExample dialogue: "+examples+"\nConversation:\n"+recent+"\nRespond as "+name+"."
+            val prompt="Roleplay only as "+name+". Do not speak for other participants."+castContext()+"\n"+definitionText+"\n"+("Rules: "+card.optString("rulebook")).take(1200)+"\n"+card.optString("scenario").take(1000)+"\n"+relevant.joinToString("\n").take(1200)+"\nMemory: "+(prefs.getString("memory","")?:"").take(800)+"\nUser profile: "+(prefs.getString("userName","You")?:"You")+" "+(prefs.getString("userDescription","")?:"").take(600)+"\nExample dialogue: "+examples+"\nConversation:\n"+recent+"\nRespond as "+name+"."
             val out=StringBuilder();val started=android.os.SystemClock.elapsedRealtime();lastChunks=0;lastPromptChars=prompt.length+card.optString("post_history_instructions").length
             check(model!=null){"No model loaded"}
             engine.setSystemPrompt(card.optString("system_prompt").ifBlank{"You are a roleplay engine. Follow the selected character definition and respond only as that character."})
