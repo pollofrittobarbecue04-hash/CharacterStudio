@@ -24,7 +24,13 @@ import java.net.HttpURLConnection
 class MainActivity : AppCompatActivity() {
     private lateinit var engine: InferenceEngine
     private lateinit var status: TextView
-    private lateinit var transcript: TextView
+    private lateinit var messageList: LinearLayout
+    private var streamingText:TextView?=null
+    private var renderedHistory=""
+    private var lastFirstToken=0.0
+    private var lastLoadSeconds=0.0
+    private var lastOutputChars=0
+    private var lastStreamUpdate=0L
     private var lastChunks=0
     private var lastSeconds=0.0
     private var lastPromptChars=0
@@ -127,7 +133,7 @@ class MainActivity : AppCompatActivity() {
                 setStatus("Nessun modello caricato")
                 initializing=false
                 val last=prefs.getString("lastModel",null)?.let{findModel(it)}
-                if(last?.isFile==true && !busy)perform{activate(last)}
+                if(last?.isFile==true)setStatus("Modello disponibile • "+last.name)
             } catch(e:Throwable){initializing=false;showError(e)}
         }
     }
@@ -493,14 +499,15 @@ class MainActivity : AppCompatActivity() {
             avatars.addView(tile)
         }
         p.addView(HorizontalScrollView(this).apply{isHorizontalScrollBarEnabled=false;addView(avatars)})
-        val actions=LinearLayout(this);if(isGroupChat())button(actions,"Cast"){chooseGroup()};button(actions,"Memory"){memoryDialog()};button(actions,"Modello"){models()};p.addView(actions)
-        val more=LinearLayout(this);button(more,"Messaggi"){messageMenu()};button(more,"Identità"){personaLibrary()};button(more,"Statistiche"){performanceDialog()};p.addView(more)
-        transcript=textView("",prefs.getInt("chatFont",16).toFloat()).apply{setTextIsSelectable(true);setPadding(dp(8),dp(8),dp(8),dp(8))}
-        scroll=ScrollView(this).apply{addView(transcript);setOnClickListener{input.clearFocus();(getSystemService(INPUT_METHOD_SERVICE) as android.view.inputmethod.InputMethodManager).hideSoftInputFromWindow(windowToken,0)}}
+        val actions=LinearLayout(this)
+        button(actions,"⋮ Chat"){StudioSheet().setTitle("Chat options").setItems(arrayOf("Memory","Model","Messages","Identity","Statistics","Cast")){_,i->when(i){0->memoryDialog();1->models();2->messageMenu();3->personaLibrary();4->performanceDialog();5->chooseGroup()}}.show()}
+        button(actions,"Statistiche"){performanceDialog()};p.addView(actions)
+        messageList=column();renderedHistory="";streamingText=null
+        scroll=ScrollView(this).apply{addView(messageList);isFillViewport=true}
         p.addView(scroll,LinearLayout.LayoutParams(-1,0,1f))
         val row=LinearLayout(this);input=EditText(this).apply{hint="Scrivi un messaggio...";setTextColor(0xffcdd6f4.toInt());setHintTextColor(muted);maxLines=5;background=rounded(panel);setPadding(dp(12),dp(12),dp(12),dp(12))}
         row.addView(input,LinearLayout.LayoutParams(0,-2,1f))
-        send=Button(this).apply{text="➤";setTextColor(bg);backgroundTintList=ColorStateList.valueOf(accent);setOnClickListener{if(busy){job?.cancel();return@setOnClickListener};val msg=input.text.toString().trim();if(!ready){toast("Carica prima un modello GGUF");models()}else if(msg.isNotEmpty()){input.text.clear();generate(msg)}else toast("Scrivi un messaggio")}}
+        send=Button(this).apply{text="➤";setTextColor(bg);backgroundTintList=ColorStateList.valueOf(accent);setOnClickListener{if(busy){job?.cancel();return@setOnClickListener};val msg=input.text.toString().trim();if(msg.isNotEmpty()){if(ready||savedChatModel()!=null){input.text.clear();generate(msg)}else{toast("Carica prima un modello GGUF");models()}}else toast("Scrivi un messaggio")}}
         val switcher=textView("▤",21f,accent).apply{gravity=Gravity.CENTER;background=rounded(panel,50);setOnClickListener{chooseDionaea(this)};setOnLongClickListener{configureDionaea(activeDionaea());true}}
         dionaeaButton=switcher;row.gravity=Gravity.CENTER_VERTICAL;row.addView(switcher,LinearLayout.LayoutParams(dp(40),dp(40)).apply{marginStart=dp(5);marginEnd=dp(5)});refreshDionaea()
         row.addView(send);p.addView(row)
@@ -531,8 +538,13 @@ class MainActivity : AppCompatActivity() {
         if(busy||history.length()==0)return
         val names=Array(history.length()){i->val m=history.getJSONObject(i);(i+1).toString()+". "+m.optString("name")+": "+m.optString("text").take(65)}
         StudioSheet().setTitle("Scegli messaggio").setItems(names){_,i->
+            messageActions(i)
+        }.show()
+    }
+    private fun messageActions(i:Int){
+            if(busy||i !in 0 until history.length())return
             val m=history.getJSONObject(i)
-            val choices=arrayOf("Edit","Pin to memory","Branch from here","Alternative replies","Delete message","Read aloud","Reroll reply","Move message")
+            val choices=arrayOf("Edit","Pin to memory","Branch from here","Alternative replies","Delete message","Read aloud","Reroll reply","Move message","Copy")
             StudioSheet().setTitle("Azioni messaggio").setItems(choices){_,action->when(action){
                 0->{val e=EditText(this).apply{minLines=4;setText(m.optString("text"))};StudioSheet().setTitle("Modifica messaggio").setView(e).setPositiveButton("Salva"){_,_->m.put("text",e.text.toString());persist();render()}.show()}
                 1->{val old=prefs.getString("memory","")?:"";prefs.edit().putString("memory",(old+"\n"+m.optString("name")+": "+m.optString("text")).trim()).apply();persist();toast("Ricordo fissato")}
@@ -542,9 +554,10 @@ class MainActivity : AppCompatActivity() {
                 5->speakText(m.optString("text"))
                 6->regenerate(i)
                 7->moveMessage(i)
+                8->copyMessage(m.optString("text"))
             }}.show()
-        }.show()
     }
+    private fun copyMessage(value:String){(getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager).setPrimaryClip(android.content.ClipData.newPlainText("Message",value));toast("Copiato")}
     private fun moveMessage(from:Int){
         if(busy||from !in 0 until history.length()||history.length()<2)return
         val destinations=(0 until history.length()).filter{it!=from}
@@ -564,7 +577,7 @@ class MainActivity : AppCompatActivity() {
     private fun performanceDialog(){
         val am=getSystemService(ACTIVITY_SERVICE) as android.app.ActivityManager
         val mi=android.app.ActivityManager.MemoryInfo().also{am.getMemoryInfo(it)}
-        val body="RAM disponibile: "+(mi.availMem/1048576)+" MiB / "+(mi.totalMem/1048576)+" MiB\nRAM processo (PSS): "+(android.os.Debug.getPss()/1024)+" MiB\nUltima generazione: "+String.format(java.util.Locale.ITALY,"%.2f",lastSeconds)+" s\nFrammenti ricevuti: "+lastChunks+"\nPrompt: "+lastPromptChars+" caratteri (token stimati: "+(lastPromptChars/4)+")\nLimite risposta: "+maxTokens+" token\nIl conteggio esatto del contesto non è esposto dal motore."
+        val body="RAM disponibile: "+(mi.availMem/1048576)+" MiB / "+(mi.totalMem/1048576)+" MiB\nRAM processo (PSS): "+(android.os.Debug.getPss()/1024)+" MiB\nUltima generazione: "+String.format(java.util.Locale.ITALY,"%.2f",lastSeconds)+" s\nCaricamento modello: "+String.format(java.util.Locale.ITALY,"%.2f",lastLoadSeconds)+" s\nTempo al primo frammento: "+String.format(java.util.Locale.ITALY,"%.2f",lastFirstToken)+" s\nFrammenti ricevuti: "+lastChunks+"\nVelocità stimata: "+String.format(java.util.Locale.ITALY,"%.2f",(lastOutputChars/4.0)/(lastSeconds-lastFirstToken).coerceAtLeast(0.1))+" token/s (stima da caratteri, non tokenizer)\nPrompt: "+lastPromptChars+" caratteri (token stimati: "+(lastPromptChars/4)+")\nLimite risposta: "+maxTokens+" token\nIl conteggio esatto del contesto non è esposto dal motore."
         StudioSheet().setTitle("Prestazioni").setView(textView(body,15f)).show()
     }
     private fun toast(value:String){Toast.makeText(this,value,Toast.LENGTH_SHORT).show()}
@@ -877,11 +890,14 @@ class MainActivity : AppCompatActivity() {
         }
     }
     private suspend fun activate(file:File){
+        if(ready&&model==file)return
+        val loadStarted=android.os.SystemClock.elapsedRealtime()
         if(initializing)error("Motore ancora in inizializzazione")
         check(::engine.isInitialized){"Motore non disponibile"}
         setStatus("Loading "+file.name)
         ready=false
         withContext(Dispatchers.IO){if(engine.state.value is InferenceEngine.State.ModelReady || engine.state.value is InferenceEngine.State.Error)engine.cleanUp();unloadedPssBytes=android.os.Debug.getPss()*1024L;engine.loadModel(file.absolutePath);loadedPssDeltaBytes=(android.os.Debug.getPss()*1024L-unloadedPssBytes).coerceAtLeast(0L)}
+        lastLoadSeconds=(android.os.SystemClock.elapsedRealtime()-loadStarted)/1000.0
         model=file;ready=true;prefs.edit().putString("lastModel",file.name).apply();if(assignedMode(0)==null&&assignedMode(1)!=file&&assignedMode(2)!=file&&modeDownload<0)assignDionaea(0,file);refreshDionaea();setStatus("Ready • "+file.name)
     }
     private fun models(){
@@ -1263,8 +1279,10 @@ class MainActivity : AppCompatActivity() {
         val inactive=statuses.keys().asSequence().mapNotNull{k->statuses.optJSONObject(k)}.filter{it.optString("state")!="Active"}.joinToString("\n"){it.optString("name")+": "+it.optString("state")+" "+it.optString("reason").take(150)}
         return "\nScene participants: "+active+"\nDo not portray absent, removed or deceased characters as currently present.\n"+inactive.take(900)
     }
+    private fun savedChatModel():File?=prefs.getString("lastModel",null)?.let{findModel(it)}?:assignedMode(0)
     private fun generate(user:String?){
-        if(!ready||busy){toast("Load a model or wait for generation");return}
+        if(busy||initializing){toast("Wait for the engine");return}
+        if(!ready&&savedChatModel()==null){toast("Load a model first");models();return}
         if(selected.isEmpty()){toast("No active characters. Add someone using Cast.");return}
         if(user!=null){turnNumber++;history.put(JSONObject().put("role","user").put("name",prefs.getString("userName","You")?:"You").put("text",user));persist();render()}
         val chosen=when(mode){
@@ -1277,6 +1295,7 @@ class MainActivity : AppCompatActivity() {
     private fun reply(index:Int){
         val target=evaluateDionaea()
         perform {
+            if(!ready)activate(savedChatModel()?:error("No model selected"))
             if(target in 0..2){val file=assignedMode(target);if(file!=null){val prior=model;val priorMode=activeDionaea();try{activate(file);assignDionaea(target,file);lastSwitchAt=turnNumber;automaticFrom=priorMode;automaticAt=turnNumber;suggestedMode=-1;previousSuggestion=-1;refreshDionaea()}catch(e:CancellationException){throw e}catch(e:Exception){if(prior!=null)activate(prior)else throw e}}}
             var next=index
             repeat(if(mode==3) 1 else autoTurns.coerceAtMost(selected.size)) {
@@ -1330,10 +1349,10 @@ class MainActivity : AppCompatActivity() {
                 (chosenParagraphs.joinToString("\n\n")+"\n\n"+rules).trim().take(definitionBudget)
             }
             val prompt="Roleplay only as "+name+". Do not speak for other participants."+castContext()+"\n"+definitionText+"\n"+("Rules: "+card.optString("rulebook")).take(1200)+"\n"+card.optString("scenario").take(1000)+"\n"+relevant.joinToString("\n").take(1200)+"\nMemory: "+(prefs.getString("memory","")?:"").take(800)+"\nUser profile: "+(prefs.getString("userName","You")?:"You")+" "+(prefs.getString("userDescription","")?:"").take(600)+"\nExample dialogue: "+examples+"\nConversation:\n"+recent+"\nRespond as "+name+"."
-            val out=StringBuilder();val started=android.os.SystemClock.elapsedRealtime();lastChunks=0;lastPromptChars=prompt.length+card.optString("post_history_instructions").length
+            val out=StringBuilder();val started=android.os.SystemClock.elapsedRealtime();lastChunks=0;lastFirstToken=0.0;lastOutputChars=0;lastStreamUpdate=0L;render(name+": …");lastPromptChars=prompt.length+card.optString("post_history_instructions").length
             check(model!=null){"No model loaded"}
             engine.setSystemPrompt(card.optString("system_prompt").ifBlank{"You are a roleplay engine. Follow the selected character definition and respond only as that character."})
-            engine.sendUserPrompt((prompt+"\n"+card.optString("post_history_instructions")).replace("{{char}}",name).replace("{{user}}",prefs.getString("userName","You")?:"You"),maxTokens).collect{token->out.append(token);lastChunks++;render(name+": "+out)}
+            engine.sendUserPrompt((prompt+"\n"+card.optString("post_history_instructions")).replace("{{char}}",name).replace("{{user}}",prefs.getString("userName","You")?:"You"),maxTokens).collect{token->if(token.isNotEmpty()){val now=android.os.SystemClock.elapsedRealtime();if(lastChunks==0)lastFirstToken=(now-started)/1000.0;out.append(token);lastChunks++;lastOutputChars=out.length;if(now-lastStreamUpdate>=100){lastStreamUpdate=now;render(name+": "+out)}}}
             if(out.isBlank()) error("Model returned no tokens. Reload the model and try a shorter character definition.")
             lastSeconds=(android.os.SystemClock.elapsedRealtime()-started)/1000.0
             if(out.isNotBlank()){val m=JSONObject().put("role","assistant").put("speaker",index).put("name",name).put("text",out.toString());if(pendingSpeaker==index){val a=pendingAlternatives?:JSONArray();a.put(out.toString());m.put("alternatives",a)};history.put(m);persist()}
@@ -1583,9 +1602,30 @@ class MainActivity : AppCompatActivity() {
         }
     }
     private fun render(extra:String=""){
-        if(screen!="chat"||!::transcript.isInitialized)return
-        transcript.text=(0 until history.length()).joinToString("\n\n"){val m=history.getJSONObject(it);m.optString("name")+": "+m.optString("text")}+if(extra.isEmpty())"" else "\n\n"+extra
-        scroll.post{scroll.fullScroll(View.FOCUS_DOWN)}
+        if(screen!="chat"||!::messageList.isInitialized)return
+        val signature=history.toString()
+        val nearBottom=scroll.getChildAt(0).height-scroll.height-scroll.scrollY<dp(120)
+        if(signature!=renderedHistory){
+            renderedHistory=signature;messageList.removeAllViews();streamingText=null
+            for(i in 0 until history.length()){
+                val m=history.getJSONObject(i);val user=m.optString("role")=="user"
+                val box=column().apply{background=rounded(if(user)0xff294c63.toInt() else panel,16);setPadding(dp(12),dp(10),dp(12),dp(8))}
+                box.addView(textView(m.optString("name"),13f,accent).apply{setTypeface(null,1)})
+                box.addView(textView(m.optString("text"),prefs.getInt("chatFont",16).toFloat()).apply{setTextIsSelectable(true);setPadding(0,dp(6),0,dp(4));setOnLongClickListener{messageActions(i);true}})
+                val tools=LinearLayout(this).apply{gravity=Gravity.END}
+                fun action(label:String,desc:String,fn:()->Unit){tools.addView(textView(label,16f,muted).apply{gravity=Gravity.CENTER;contentDescription=desc;setOnClickListener{fn()}},LinearLayout.LayoutParams(dp(46),dp(38)))}
+                action("⧉","Copy"){copyMessage(m.optString("text"))}
+                if(!user)action("↻","Reroll"){regenerate(i)}
+                action("⋮","Message actions"){messageActions(i)}
+                box.addView(tools)
+                messageList.addView(box,LinearLayout.LayoutParams(-1,-2).apply{bottomMargin=dp(10);if(user)marginStart=dp(28)else marginEnd=dp(20)})
+            }
+        }
+        if(extra.isNotEmpty()){
+            val stream=streamingText?:textView("",prefs.getInt("chatFont",16).toFloat()).apply{background=rounded(panel,16);setPadding(dp(12),dp(12),dp(12),dp(12));messageList.addView(this);streamingText=this}
+            stream.text=extra
+        }else{streamingText?.let{messageList.removeView(it)};streamingText=null}
+        if(nearBottom||scroll.scrollY==0)scroll.post{scroll.fullScroll(View.FOCUS_DOWN)}
     }
     private fun persist(){if(activeSession in 0 until sessions.length()){sessions.getJSONObject(activeSession).put("history",history).put("selected",JSONArray(selected)).put("memory",prefs.getString("memory","")).put("turnMode",mode)};prefs.edit().putString("cards",cards.toString()).putString("history",history.toString()).putString("selected",JSONArray(selected).toString()).putString("sessions",sessions.toString()).putInt("activeSession",activeSession).putInt("mode",mode).apply()}
     override fun onDestroy(){downloadRefresh?.cancel();transferJob?.cancel();transferConnection?.disconnect();speech?.shutdown();job?.cancel();if(isFinishing && ::engine.isInitialized)engine.destroy();super.onDestroy()}
