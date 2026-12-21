@@ -43,6 +43,19 @@ class MainActivity : AppCompatActivity() {
     private lateinit var shell: LinearLayout
     private lateinit var page: LinearLayout
     private var screen = "home"
+    private val navigationStack=mutableListOf<()->Unit>()
+    private var currentRoute:(()->Unit)?=null
+    private var navigatingBack=false
+    private var enginePrefix=""
+    private var engineHistory=""
+    private var engineSession=-2
+    private fun invalidateEngineContext(){enginePrefix="";engineHistory="";engineSession=-2}
+    private fun navigateBack(){
+        if(navigationStack.isEmpty()){if(screen!="home")showHome();return}
+        val route=navigationStack.removeAt(navigationStack.lastIndex)
+        navigatingBack=true
+        try{route()}finally{navigatingBack=false}
+    }
     private var sessions = JSONArray()
     private var activeSession = -1
     private var initializing = true
@@ -124,6 +137,9 @@ class MainActivity : AppCompatActivity() {
         }
         androidx.core.view.ViewCompat.requestApplyInsets(shell)
         shell.isFocusableInTouchMode=true
+        onBackPressedDispatcher.addCallback(this,object:androidx.activity.OnBackPressedCallback(true){
+            override fun handleOnBackPressed(){navigateBack()}
+        })
         restoreTransfers()
         showHome()
         lifecycleScope.launch {
@@ -287,9 +303,20 @@ class MainActivity : AppCompatActivity() {
     }
     private fun setStatus(value:String){statusMessage=value;if(::status.isInitialized)status.text=value}
     private fun resetPage(which:String,title:String,nav:Boolean=true):LinearLayout{
+        val previous=screen
+        if(!navigatingBack&&which!=previous){
+            if(which=="home")navigationStack.clear()
+            else currentRoute?.let{navigationStack.add(it);if(navigationStack.size>30)navigationStack.removeAt(0)}
+        }
         screen=which;shell.removeAllViews()
+        currentRoute=when(which){
+            "home"->{ {showHome()} }; "chat"->{ {showChat()} }; "models"->{ {models()} }; "hf"->{ {searchModels()} }
+            "weights"->{ val id=lastWeightsId; {listWeights(id)} }; "downloads"->{ {showDownloads()} }
+            "characters"->{ {showCharacters()} }; "settings"->{ {showSettings()} }; "lore"->{ {loreDialog()} }; "personas"->{ {personaLibrary()} }
+            else->{ {showHome()} }
+        }
         val header=LinearLayout(this).apply{gravity=Gravity.CENTER_VERTICAL}
-        if(which=="downloads"||which=="chat"||which=="characters"||which=="editor"||which=="models"||which=="hf"||which=="weights"||which=="lore"){header.addView(textView("‹",32f,accent).apply{gravity=Gravity.CENTER;setOnClickListener{when(which){"downloads"->leaveDownloads();"editor"->showCharacters();"hf"->models();"weights"->searchModels();else->showHome()}}},LinearLayout.LayoutParams(dp(48),dp(48)))}
+        if(which!="home"){header.addView(textView("‹",32f,accent).apply{gravity=Gravity.CENTER;setOnClickListener{navigateBack()}}},LinearLayout.LayoutParams(dp(48),dp(48)))}
         header.addView(textView(title,22f).apply{setTypeface(null,1)},LinearLayout.LayoutParams(0,-2,3f))
         shell.addView(header)
         status=textView(statusMessage,12f,muted).apply{setPadding(0,dp(5),0,dp(10));visibility=if(which=="editor"||which=="characters")View.GONE else View.VISIBLE};shell.addView(status)
@@ -456,7 +483,7 @@ class MainActivity : AppCompatActivity() {
         val votes=prefs.getString("dionaeaVotes","")?:""
         return if(confirmed&&prefs.getBoolean("dionaeaAuto",false)&&votes.length>=10&&votes.count{it=='1'}>=8&&turnNumber-lastSwitchAt>=5)candidate else -1
     }
-    private fun resetDionaeaContext(){suggestedMode=-1;previousSuggestion=-1;automaticFrom=-1;evaluatedAt=turnNumber;lastSwitchAt=turnNumber-5;refreshDionaea()}
+    private fun resetDionaeaContext(){invalidateEngineContext();suggestedMode=-1;previousSuggestion=-1;automaticFrom=-1;evaluatedAt=turnNumber;lastSwitchAt=turnNumber-5;refreshDionaea()}
     private fun dionaeaSettings(){
         val box=column()
         val learning=CheckBox(this).apply{text="Learn from manual selections";isChecked=prefs.getBoolean("dionaeaLearning",true)}
@@ -767,6 +794,7 @@ class MainActivity : AppCompatActivity() {
         if(!draft.has("name"))draft.put("name",prefs.getString("userName","You"))
         if(!draft.has("description"))draft.put("description",prefs.getString("userDescription",""))
         val p=resetPage("profile","Identità utente",false)
+        currentRoute={profileDialog(fresh)}
         val portrait=avatarView(draft,112);p.addView(portrait)
         val imageRow=LinearLayout(this)
         button(imageRow,"Scegli immagine"){avatarReceiver={data->draft.put("avatar_data",data);portrait.setImageBitmap(decodeAvatar(data))};pickAvatar.launch(arrayOf("image/*"))}
@@ -891,6 +919,7 @@ class MainActivity : AppCompatActivity() {
     }
     private suspend fun activate(file:File){
         if(ready&&model==file)return
+        invalidateEngineContext()
         val loadStarted=android.os.SystemClock.elapsedRealtime()
         if(initializing)error("Motore ancora in inizializzazione")
         check(::engine.isInitialized){"Motore non disponibile"}
@@ -1106,6 +1135,7 @@ class MainActivity : AppCompatActivity() {
     private fun editCard(index:Int){
         val old=if(index<0)JSONObject() else JSONObject(cards.getJSONObject(index).toString())
         val p=resetPage("editor",if(index<0)"Crea personaggio" else "Modifica personaggio",false)
+        currentRoute={editCard(index)}
         val hero=column().apply{
             background=GradientDrawable(GradientDrawable.Orientation.TL_BR,intArrayOf(0xff24435a.toInt(),0xff303950.toInt())).apply{cornerRadius=dp(24).toFloat()}
             setPadding(dp(20),dp(20),dp(20),dp(20))
@@ -1331,7 +1361,7 @@ class MainActivity : AppCompatActivity() {
             val blocks=sample.split(Regex("\\n[ \\t]*\\n")).filter{it.isNotBlank()}
             val exampleBudget=prefs.getInt("characterExampleBudget",2400).coerceIn(600,6000)
             val chosen=mutableListOf<String>();var used=0
-            for(b in blocks.sortedByDescending{block->Regex("[a-zA-Z]{4,}").findAll(block.lowercase()).map{it.value}.toSet().count{it in recentTerms}}){
+            for(b in blocks){
                 if(used+b.length+2<=exampleBudget){chosen.add(b);used+=b.length+2}
             }
             val examples=if(chosen.isEmpty())sample.take(exampleBudget)else chosen.joinToString("\n\n")
@@ -1348,14 +1378,23 @@ class MainActivity : AppCompatActivity() {
                 val chosenParagraphs=selected.map{it.toInt()}.sorted().map{paragraphs[it]}
                 (chosenParagraphs.joinToString("\n\n")+"\n\n"+rules).trim().take(definitionBudget)
             }
-            val prompt="Roleplay only as "+name+". Do not speak for other participants."+castContext()+"\n"+definitionText+"\n"+("Rules: "+card.optString("rulebook")).take(1200)+"\n"+card.optString("scenario").take(1000)+"\n"+relevant.joinToString("\n").take(1200)+"\nMemory: "+(prefs.getString("memory","")?:"").take(800)+"\nUser profile: "+(prefs.getString("userName","You")?:"You")+" "+(prefs.getString("userDescription","")?:"").take(600)+"\nExample dialogue: "+examples+"\nConversation:\n"+recent+"\nRespond as "+name+"."
-            val out=StringBuilder();val started=android.os.SystemClock.elapsedRealtime();lastChunks=0;lastFirstToken=0.0;lastOutputChars=0;lastStreamUpdate=0L;render(name+": …");lastPromptChars=prompt.length+card.optString("post_history_instructions").length
+            val userName=prefs.getString("userName","You")?:"You"
+            fun expand(value:String)=value.replace("{{char}}",name).replace("{{user}}",userName)
+            val system=expand(card.optString("system_prompt").ifBlank{"You are a roleplay engine. Follow the selected character definition and respond only as that character."}+"\nRoleplay only as "+name+". Do not speak for other participants."+castContext()+"\n"+definitionText+"\n"+("Rules: "+card.optString("rulebook")).take(1200)+"\n"+card.optString("scenario").take(1000)+"\nMemory: "+(prefs.getString("memory","")?:"").take(800)+"\nUser profile: "+userName+" "+(prefs.getString("userDescription","")?:"").take(600)+"\nExample dialogue: "+examples+"\n"+card.optString("post_history_instructions"))
+            val count=history.length()
+            fun historyPrefix(n:Int):String{val arr=JSONArray();for(j in 0 until n)arr.put(history.getJSONObject(j));return arr.toString()}
+            val reuse=!isGroupChat()&&count>0&&history.getJSONObject(count-1).optString("role")=="user"&&engineSession==activeSession&&enginePrefix==system&&engineHistory==historyPrefix(count-1)
+            val turn=if(reuse)history.getJSONObject(count-1).optString("name")+": "+history.getJSONObject(count-1).optString("text").takeLast(1200)else "Conversation:\n"+recent
+            val prompt=expand(turn+"\n"+relevant.joinToString("\n").take(1200)+"\nRespond as "+name+".")
+            val out=StringBuilder();val started=android.os.SystemClock.elapsedRealtime();lastChunks=0;lastFirstToken=0.0;lastOutputChars=0;lastStreamUpdate=0L;render(name+": …");lastPromptChars=prompt.length+if(reuse)0 else system.length
             check(model!=null){"No model loaded"}
-            engine.setSystemPrompt(card.optString("system_prompt").ifBlank{"You are a roleplay engine. Follow the selected character definition and respond only as that character."})
-            engine.sendUserPrompt((prompt+"\n"+card.optString("post_history_instructions")).replace("{{char}}",name).replace("{{user}}",prefs.getString("userName","You")?:"You"),maxTokens).collect{token->if(token.isNotEmpty()){val now=android.os.SystemClock.elapsedRealtime();if(lastChunks==0)lastFirstToken=(now-started)/1000.0;out.append(token);lastChunks++;lastOutputChars=out.length;if(now-lastStreamUpdate>=100){lastStreamUpdate=now;render(name+": "+out)}}}
+            invalidateEngineContext()
+            if(!reuse)engine.setSystemPrompt(system)
+            engine.sendUserPrompt(prompt,maxTokens).collect{token->if(token.isNotEmpty()){val now=android.os.SystemClock.elapsedRealtime();if(lastChunks==0)lastFirstToken=(now-started)/1000.0;out.append(token);lastChunks++;lastOutputChars=out.length;if(now-lastStreamUpdate>=100){lastStreamUpdate=now;render(name+": "+out)}}}
             if(out.isBlank()) error("Model returned no tokens. Reload the model and try a shorter character definition.")
             lastSeconds=(android.os.SystemClock.elapsedRealtime()-started)/1000.0
             if(out.isNotBlank()){val m=JSONObject().put("role","assistant").put("speaker",index).put("name",name).put("text",out.toString());if(pendingSpeaker==index){val a=pendingAlternatives?:JSONArray();a.put(out.toString());m.put("alternatives",a)};history.put(m);persist()}
+            if(!isGroupChat()&&pendingSpeaker<0&&lastChunks>0){enginePrefix=system;engineHistory=history.toString();engineSession=activeSession}
             render();setStatus("Ready • "+model?.name)
         }
     }
