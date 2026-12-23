@@ -22,6 +22,28 @@ import java.net.URL
 import java.net.HttpURLConnection
 
 class MainActivity : AppCompatActivity() {
+    private var responseWork=false
+    private var downloadWork=false
+    private fun syncBackgroundWork(){
+        StudioWorkService.update(this,responseWork,downloadWork)
+    }
+    private fun requestWorkNotifications(){
+        if(android.os.Build.VERSION.SDK_INT>=33 && checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)!=android.content.pm.PackageManager.PERMISSION_GRANTED && !prefs.getBoolean("askedWorkNotifications",false)){
+            prefs.edit().putBoolean("askedWorkNotifications",true).apply()
+            requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS),731)
+        }
+    }
+    override fun onNewIntent(intent:android.content.Intent){
+        super.onNewIntent(intent);setIntent(intent);openWorkDestination(intent)
+    }
+    private fun openWorkDestination(intent:android.content.Intent?){
+        val destination=intent?.getStringExtra("workDestination")?:return
+        intent.removeExtra("workDestination")
+        if(destination=="downloads"){openDownloads();return}
+        val session=intent.getIntExtra("workSession",-1)
+        if(session==activeSession&&session>=0){showChat()}
+        else if(session in 0 until sessions.length()&&!busy){openSession(session)}
+    }
     private lateinit var engine: InferenceEngine
     private lateinit var status: TextView
     private lateinit var messageList: LinearLayout
@@ -141,7 +163,7 @@ class MainActivity : AppCompatActivity() {
             override fun handleOnBackPressed(){navigateBack()}
         })
         restoreTransfers()
-        showHome()
+        showHome();openWorkDestination(intent)
         lifecycleScope.launch {
             try {
                 engine=withContext(Dispatchers.Default){ AiChat.getInferenceEngine(applicationContext) }
@@ -574,7 +596,7 @@ class MainActivity : AppCompatActivity() {
         val original=JSONArray(history.toString())
         val prefix=JSONArray();for(j in 0 until at)prefix.put(history.getJSONObject(j))
         history=prefix;render()
-        perform{
+        perform(response=true){
             try{
                 replyOnce(speaker)
                 val replacement=history.getJSONObject(history.length()-1)
@@ -931,12 +953,22 @@ class MainActivity : AppCompatActivity() {
     private var unloadedPssBytes=0L
     private var loadedPssDeltaBytes=0L
     private fun showError(e:Throwable){setStatus("Errore: "+(e.message?:e.javaClass.simpleName));toast(statusMessage)}
-    private fun perform(block:suspend ()->Unit){
+    private fun perform(response:Boolean=false,block:suspend ()->Unit){
         if(busy){toast("Operazione in corso");return}
         busy=true
+        val responseSession=activeSession
+        if(response){requestWorkNotifications();responseWork=true;syncBackgroundWork()}
         if(::send.isInitialized)send.text="■"
         job=lifecycleScope.launch {
-            try{block()}catch(e:CancellationException){setStatus("Interrotto");throw e}catch(e:Throwable){showError(e)}finally{busy=false;if(::send.isInitialized)send.text="➤"}
+            try{
+                block()
+                if(response){
+                    persist()
+                    val speaker=history.optJSONObject(history.length()-1)?.optString("name")?.ifBlank{"CharacterStudio"}?:"CharacterStudio"
+                    StudioWorkService.completed(this@MainActivity,speaker,"Your response is ready.","chat",responseSession)
+                }
+            }catch(e:CancellationException){setStatus("Interrotto");throw e}catch(e:Throwable){showError(e)}
+            finally{busy=false;if(response){responseWork=false;syncBackgroundWork()};if(::send.isInitialized)send.text="➤"}
         }
     }
     private suspend fun activate(file:File){
@@ -1076,12 +1108,13 @@ class MainActivity : AppCompatActivity() {
         if(transferJob?.isActive==true||currentTransfer!=null||!sharedAccess())return
         val t=transfers.firstOrNull{it.state=="In coda"}?:return
         currentTransfer=t
+        requestWorkNotifications();downloadWork=true;syncBackgroundWork()
         transferJob=lifecycleScope.launch{
             try{
                 var failures=0
                 while(true){
                     t.state="Download";t.error="";saveTransfers()
-                    try{runTransfer(t);t.state="Completato";t.error="";saveTransfers();break}
+                    try{runTransfer(t);t.state="Completato";t.error="";saveTransfers();StudioWorkService.completed(this@MainActivity,"Download complete",t.name,"downloads");break}
                     catch(e:CancellationException){throw e}
                     catch(e:Exception){
                         failures++;t.speed=0.0;t.error=e.message?:e.javaClass.simpleName
@@ -1090,7 +1123,7 @@ class MainActivity : AppCompatActivity() {
                     }
                 }
             }catch(e:CancellationException){t.state="In pausa";saveTransfers();throw e}
-            finally{t.speed=0.0;currentTransfer=null;transferConnection=null;transferJob=null;saveTransfers();startNextTransfer()}
+            finally{t.speed=0.0;currentTransfer=null;transferConnection=null;transferJob=null;saveTransfers();if(!isDestroyed)startNextTransfer();if(currentTransfer==null){downloadWork=false;syncBackgroundWork()}}
         }
     }
     private suspend fun runTransfer(t:ModelTransfer){
@@ -1346,7 +1379,7 @@ class MainActivity : AppCompatActivity() {
     }
     private fun reply(index:Int){
         val target=evaluateDionaea()
-        perform {
+        perform(response=true) {
             if(!ready)activate(savedChatModel()?:error("No model selected"))
             if(target in 0..2){val file=assignedMode(target);if(file!=null){val prior=model;val priorMode=activeDionaea();try{activate(file);assignDionaea(target,file);lastSwitchAt=turnNumber;automaticFrom=priorMode;automaticAt=turnNumber;suggestedMode=-1;previousSuggestion=-1;refreshDionaea()}catch(e:CancellationException){throw e}catch(e:Exception){if(prior!=null)activate(prior)else throw e}}}
             var next=index
@@ -1689,5 +1722,76 @@ class MainActivity : AppCompatActivity() {
         if(nearBottom||scroll.scrollY==0)scroll.post{scroll.fullScroll(View.FOCUS_DOWN)}
     }
     private fun persist(){if(activeSession in 0 until sessions.length()){sessions.getJSONObject(activeSession).put("history",history).put("selected",JSONArray(selected)).put("memory",prefs.getString("memory","")).put("turnMode",mode)};prefs.edit().putString("cards",cards.toString()).putString("history",history.toString()).putString("selected",JSONArray(selected).toString()).putString("sessions",sessions.toString()).putInt("activeSession",activeSession).putInt("mode",mode).apply()}
-    override fun onDestroy(){downloadRefresh?.cancel();transferJob?.cancel();transferConnection?.disconnect();speech?.shutdown();job?.cancel();if(isFinishing && ::engine.isInitialized)engine.destroy();super.onDestroy()}
+    override fun onDestroy(){responseWork=false;downloadWork=false;syncBackgroundWork();downloadRefresh?.cancel();transferJob?.cancel();transferConnection?.disconnect();speech?.shutdown();job?.cancel();if(isFinishing && ::engine.isInitialized)engine.destroy();super.onDestroy()}
+}
+
+/** Keeps the existing in-process operations awake only while explicitly requested work is active. */
+class StudioWorkService:android.app.Service(){
+    private var wake:android.os.PowerManager.WakeLock?=null
+    override fun onBind(intent:android.content.Intent?):android.os.IBinder?=null
+    override fun onStartCommand(intent:android.content.Intent?,flags:Int,startId:Int):Int{
+        val state=workState
+        if(state==0){stopSelf();return START_NOT_STICKY}
+        channels(this)
+        val label=when(state){3->"Generating response and downloading model";2->"Downloading model";else->"Generating response"}
+        val destination=if(state==2)"downloads" else "chat"
+        val n=builder(this,ACTIVE).setSmallIcon(android.R.drawable.stat_notify_sync).setContentTitle("CharacterStudio").setContentText(label).setOngoing(true).setOnlyAlertOnce(true).setContentIntent(pending(this,destination,-1,50)).build()
+        try{
+            if(android.os.Build.VERSION.SDK_INT>=34){
+                var type=0
+                if(state and 1 != 0)type=type or android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+                if(state and 2 != 0)type=type or android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+                startForeground(501,n,type)
+            }else if(android.os.Build.VERSION.SDK_INT>=29){
+                startForeground(501,n,android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+            }else startForeground(501,n)
+            if(wake?.isHeld!=true){
+                val pm=getSystemService(POWER_SERVICE) as android.os.PowerManager
+                wake=pm.newWakeLock(android.os.PowerManager.PARTIAL_WAKE_LOCK,"CharacterStudio:ActiveWork").apply{setReferenceCounted(false);acquire(6*60*60*1000L)}
+            }
+        }catch(e:Exception){android.util.Log.e("CharacterStudio","Background service failed",e);stopSelf()}
+        return START_NOT_STICKY
+    }
+    override fun onDestroy(){
+        wake?.let{if(it.isHeld)it.release()};wake=null
+        stopForeground(STOP_FOREGROUND_REMOVE);super.onDestroy()
+    }
+    companion object{
+        private const val ACTIVE="studio_active_work"
+        private const val DONE="studio_completed_work"
+        @Volatile private var workState=0
+        private var nextId=600
+        fun update(context:android.content.Context,response:Boolean,download:Boolean){
+            val next=(if(response)1 else 0) or (if(download)2 else 0)
+            if(workState==next)return
+            workState=next
+            val intent=android.content.Intent(context,StudioWorkService::class.java)
+            try{
+                if(next==0)context.stopService(intent)
+                else if(android.os.Build.VERSION.SDK_INT>=26)context.startForegroundService(intent)
+                else context.startService(intent)
+            }catch(e:Exception){android.util.Log.e("CharacterStudio","Cannot update background work",e)}
+        }
+        private fun channels(c:android.content.Context){
+            if(android.os.Build.VERSION.SDK_INT>=26){
+                val nm=c.getSystemService(android.content.Context.NOTIFICATION_SERVICE) as android.app.NotificationManager
+                nm.createNotificationChannel(android.app.NotificationChannel(ACTIVE,"Active work",android.app.NotificationManager.IMPORTANCE_LOW))
+                nm.createNotificationChannel(android.app.NotificationChannel(DONE,"Completed work",android.app.NotificationManager.IMPORTANCE_DEFAULT))
+            }
+        }
+        @Suppress("DEPRECATION")
+        private fun builder(c:android.content.Context,channel:String):android.app.Notification.Builder=
+            if(android.os.Build.VERSION.SDK_INT>=26)android.app.Notification.Builder(c,channel)else android.app.Notification.Builder(c)
+        private fun pending(c:android.content.Context,destination:String,session:Int,id:Int):android.app.PendingIntent{
+            val i=android.content.Intent(c,MainActivity::class.java).addFlags(android.content.Intent.FLAG_ACTIVITY_CLEAR_TOP or android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP).putExtra("workDestination",destination).putExtra("workSession",session)
+            return android.app.PendingIntent.getActivity(c,id,i,android.app.PendingIntent.FLAG_UPDATE_CURRENT or android.app.PendingIntent.FLAG_IMMUTABLE)
+        }
+        fun completed(c:android.content.Context,title:String,message:String,destination:String,session:Int=-1){
+            try{
+                channels(c);val id=nextId++
+                val n=builder(c,DONE).setSmallIcon(if(destination=="downloads")android.R.drawable.stat_sys_download_done else android.R.drawable.ic_dialog_email).setContentTitle(title).setContentText(message).setAutoCancel(true).setVisibility(android.app.Notification.VISIBILITY_PRIVATE).setContentIntent(pending(c,destination,session,id)).build()
+                (c.getSystemService(android.content.Context.NOTIFICATION_SERVICE) as android.app.NotificationManager).notify(id,n)
+            }catch(e:Exception){android.util.Log.w("CharacterStudio","Completion notification unavailable",e)}
+        }
+    }
 }
