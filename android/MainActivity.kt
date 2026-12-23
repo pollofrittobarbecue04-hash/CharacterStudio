@@ -316,7 +316,7 @@ class MainActivity : AppCompatActivity() {
             else->{ {showHome()} }
         }
         val header=LinearLayout(this).apply{gravity=Gravity.CENTER_VERTICAL}
-        if(which!="home"){header.addView(textView("‹",32f,accent).apply{gravity=Gravity.CENTER;setOnClickListener{navigateBack()}}},LinearLayout.LayoutParams(dp(48),dp(48)))}
+        if(which!="home"){header.addView(textView("‹",32f,accent).apply{gravity=Gravity.CENTER;setOnClickListener{navigateBack()}},LinearLayout.LayoutParams(dp(48),dp(48)))}
         header.addView(textView(title,22f).apply{setTypeface(null,1)},LinearLayout.LayoutParams(0,-2,3f))
         shell.addView(header)
         status=textView(statusMessage,12f,muted).apply{setPadding(0,dp(5),0,dp(10));visibility=if(which=="editor"||which=="characters")View.GONE else View.VISIBLE};shell.addView(status)
