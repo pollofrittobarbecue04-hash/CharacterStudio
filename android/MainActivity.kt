@@ -520,15 +520,37 @@ class MainActivity : AppCompatActivity() {
     private fun showChat(){
         val title=sessions.optJSONObject(activeSession)?.optString("title")?.takeIf{it.isNotBlank()}?:selected.joinToString(", "){cards.getJSONObject(it).optString("name")}
         val p=resetPage("chat",title,false);p.setBackgroundColor(when(prefs.getInt("chatBg",0)){1->0xff142335.toInt();2->0xff101010.toInt();else->bg})
+        val toolbar=LinearLayout(this).apply{gravity=Gravity.CENTER_VERTICAL;orientation=LinearLayout.HORIZONTAL}
         val avatars=LinearLayout(this).apply{gravity=Gravity.CENTER_VERTICAL}
         selected.forEach{i->
-            val tile=LinearLayout(this).apply{gravity=Gravity.CENTER_VERTICAL;addView(avatarView(cards.getJSONObject(i),40));if(isGroupChat())addView(textView("⋮",22f,accent).apply{gravity=Gravity.CENTER;contentDescription="Change status of "+cards.getJSONObject(i).optString("name");setOnClickListener{castMemberMenu(i)}},LinearLayout.LayoutParams(dp(32),dp(44)))}
+            val tile=LinearLayout(this).apply{
+                gravity=Gravity.CENTER_VERTICAL
+                addView(avatarView(cards.getJSONObject(i),50).apply{setOnClickListener{if(isGroupChat())castMemberMenu(i)else if(!busy)editCard(i)}})
+                if(isGroupChat())addView(textView("⋮",22f,accent).apply{gravity=Gravity.CENTER;contentDescription="Change status of "+cards.getJSONObject(i).optString("name");setOnClickListener{castMemberMenu(i)}},LinearLayout.LayoutParams(dp(28),dp(48)))
+            }
             avatars.addView(tile)
         }
-        p.addView(HorizontalScrollView(this).apply{isHorizontalScrollBarEnabled=false;addView(avatars)})
-        val actions=LinearLayout(this)
-        button(actions,"⋮ Chat"){StudioSheet().setTitle("Chat options").setItems(arrayOf("Memory","Model","Messages","Identity","Statistics","Cast")){_,i->when(i){0->memoryDialog();1->models();2->messageMenu();3->personaLibrary();4->performanceDialog();5->chooseGroup()}}.show()}
-        button(actions,"Statistiche"){performanceDialog()};p.addView(actions)
+        toolbar.addView(avatars,LinearLayout.LayoutParams(-2,-2).apply{marginEnd=dp(8)})
+        fun tool(symbol:String,label:String,action:()->Unit){
+            val icon=textView(symbol,25f,accent).apply{
+                gravity=Gravity.CENTER
+                background=rounded(panel,14)
+                contentDescription=label
+                if(android.os.Build.VERSION.SDK_INT>=26)tooltipText=label
+                isFocusable=true
+                setOnClickListener{action()}
+            }
+            toolbar.addView(icon,LinearLayout.LayoutParams(dp(48),dp(48)).apply{marginEnd=dp(5)})
+        }
+        tool("🗨️","Chat options"){StudioSheet().setTitle("Chat options").setItems(arrayOf("Continue","Reroll","Generation settings","Appearance","Messages")){_,i->when(i){0->generate(null);1->regenerate();2->settingsDialog();3->appearanceDialog();4->messageMenu()}}.show()}
+        tool("🧠","Memory"){memoryDialog()}
+        tool("🤖","Model"){models()}
+        tool("📊","Statistics"){performanceDialog()}
+        tool("👤","Identity"){personaLibrary()}
+        tool("📋","Messages"){messageMenu()}
+        if(isGroupChat())tool("👥","Cast"){chooseGroup()}
+        tool("⚙️","Settings"){StudioSheet().setTitle("Session settings").setItems(arrayOf("Generation","Appearance","Dionaea","General settings")){_,i->when(i){0->settingsDialog();1->appearanceDialog();2->dionaeaSettings();3->showSettings()}}.show()}
+        p.addView(HorizontalScrollView(this).apply{isHorizontalScrollBarEnabled=false;addView(toolbar);setPadding(0,dp(3),0,dp(8))})
         messageList=column();renderedHistory="";streamingText=null
         scroll=ScrollView(this).apply{addView(messageList);isFillViewport=true}
         p.addView(scroll,LinearLayout.LayoutParams(-1,0,1f))
