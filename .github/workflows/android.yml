@@ -34,6 +34,8 @@ jobs:
           sed -i 's/AI Chat basic sample/Character Studio/g' "$app/src/main/res/values/strings.xml"
           sed -i '/<application/i\    <uses-permission android:name="android.permission.INTERNET" />' "$app/src/main/AndroidManifest.xml"
           sed -i '/<application/i\    <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />' "$app/src/main/AndroidManifest.xml"
+          sed -i '/<application/i\    <uses-permission android:name="android.permission.WAKE_LOCK" />\n    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />\n    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />\n    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />\n    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />' "$app/src/main/AndroidManifest.xml"
+          sed -i '/<\/application>/i\        <service android:name="com.example.llama.StudioWorkService" android:exported="false" android:foregroundServiceType="dataSync|specialUse"><property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="Local on-device AI response generation initiated by the user" /></service>' "$app/src/main/AndroidManifest.xml"
       - name: Build Character Studio
         working-directory: upstream/examples/llama.android
         run: |
